@@ -6410,6 +6410,8 @@ impl World {
                         | crate::dungeon::beach::BOSS
                         | crate::dungeon::davy::BOSS
                         | crate::dungeon::tomb::ANCHOR
+                        // Dr Terrible leaves a Realm Portal arch where he dies: t0f0_BWpBtw (2012-09-08) t=927-934.
+                        | crate::dungeon::lab::BOSS
                 ) {
                     0x704
                 } else {

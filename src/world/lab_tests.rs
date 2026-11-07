@@ -63,6 +63,15 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
         );
     };
     shots(&w, 1, 3);
+    // The pools of the Creation's own room, wherever the generated layout puts it.
+    let pool = |w: &World, kind| {
+        w.actors()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.pos)
+            .min_by(|a, b| home.distance(*a).total_cmp(&home.distance(*b)))
+            .unwrap()
+    };
+    let (green, blue) = (pool(&w, lab::HEXXER), pool(&w, lab::DEHEXXER));
     for (elapsed, stage, projectile, count) in [
         (10000, 3, 0, 0),
         (0, 4, 6, 1),
@@ -81,7 +90,7 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
     }
     for _ in 0..3 {
         let e = w.entities.get_mut(&id).unwrap();
-        e.pos = Pos { x: 71.5, y: 12.5 };
+        e.pos = green;
         e.goal = Some(e.pos);
         w.lab_mechanics(id, Some(home), 0).unwrap();
         assert_eq!(w.entities[&id].stage, Some(2));
@@ -91,7 +100,7 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
             0
         );
         shots(&w, 0, 0);
-        w.entities.get_mut(&id).unwrap().pos = Pos { x: 75.5, y: 12.5 };
+        w.entities.get_mut(&id).unwrap().pos = blue;
         w.lab_mechanics(id, Some(home), 9999).unwrap();
         assert_eq!(w.entities[&id].stage, Some(2));
         w.now += 10000;
@@ -102,7 +111,7 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
                 ..
             }
         ));
-        w.entities.get_mut(&id).unwrap().pos = Pos { x: 75.5, y: 12.5 };
+        w.entities.get_mut(&id).unwrap().pos = blue;
         w.lab_mechanics(id, Some(home), 10000).unwrap();
         assert_eq!(w.entities[&id].stage, Some(8));
         shots(&w, 1, 3);
@@ -120,7 +129,12 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
 #[test]
 fn lab_ordinary_variants_use_selected_projectiles_and_bounded_bursts() {
     let (mut w, _) = arena();
-    let target = Pos { x: 32.5, y: 30.5 };
+    // Open floor south of Dr Terrible in the generated boss room.
+    let boss = w.actors().find(|e| e.kind == lab::BOSS).unwrap().pos;
+    let target = Pos {
+        x: boss.x,
+        y: boss.y + 3.,
+    };
     for (kind, counts) in [
         (0x979, vec![(0, 2)]),
         (0x981, vec![(0, 1)]),
@@ -176,20 +190,19 @@ async fn lab_cage_children_do_not_duplicate_boss_rewards_or_clear() {
         players.push(id);
     }
     w.lab_mechanics(boss, Some(home), 0).unwrap();
-    w.lab_mechanics(boss, Some(home), 12000).unwrap();
-    w.lab_mechanics(boss, Some(home), 10000).unwrap();
+    w.lab_mechanics(boss, Some(home), 20000).unwrap();
     let children: Vec<_> = w
         .actors()
         .filter(|e| e.parent == Some(boss) && matches!(e.kind, 0x1e23..=0x1e25))
         .map(|e| e.id)
         .collect();
-    assert_eq!(children.len(), 12);
+    assert_eq!(children.len(), 4);
     w.lab_mechanics(boss, Some(home), 0).unwrap();
     assert_eq!(
         w.actors()
             .filter(|e| matches!(e.kind, 0x1e23..=0x1e25))
             .count(),
-        12
+        4
     );
     let contributor = &w.players[&players[0]].character;
     let owner = contributor.account;
@@ -205,6 +218,8 @@ async fn lab_cage_children_do_not_duplicate_boss_rewards_or_clear() {
     assert_eq!(w.players[&players[1]].clears_queued.iter().sum::<u64>(), 0);
     let exit = w.clear_exit.unwrap();
     assert!(!w.entities[&exit].published);
+    assert_eq!(w.entities[&exit].kind, 0x704);
+    assert!(w.entities[&exit].pos.distance(home) < 2.1);
     let bags: Vec<_> = w.bag_expiry.keys().copied().collect();
     assert!(bags.iter().any(|id| w.entities[id].items.contains(&0xa35)));
     assert!(
@@ -357,4 +372,449 @@ fn lab_pool_blue_precedence_pause_and_terminal_player_cleanup() {
             condition::bit(condition::QUIET)
         );
     }
+}
+
+fn doctor(w: &World) -> (i32, Pos) {
+    let id = w.actors().find(|e| e.kind == lab::BOSS).unwrap().id;
+    (id, w.entities[&id].home)
+}
+
+/// Runs Dr Terrible's mechanics at `now` with his real phase clock, then lands due tosses.
+fn tick(w: &mut World, boss: i32, now: u64) {
+    w.now = now;
+    let elapsed = now - w.entities[&boss].activated.unwrap_or(now);
+    w.lab_mechanics(boss, None, elapsed).unwrap();
+    w.lab_step();
+}
+
+fn listener(w: &mut World, n: i32, pos: Option<Pos>) -> (i32, mpsc::Receiver<Packet>) {
+    let mut character = Character::fresh(w.content.get(crate::content::WIZARD).unwrap()).unwrap();
+    character.id = n;
+    character.account = n;
+    character.name = format!("Listener{n}");
+    let id = w.enter(character, None).unwrap();
+    let (packets, inbox) = mpsc::channel(256);
+    let (lost, _) = watch::channel(None);
+    let p = w.players.get_mut(&id).unwrap();
+    p.tx = Some(Output {
+        trace: None,
+        packets,
+        lost,
+    });
+    if let Some(pos) = pos {
+        p.pos = pos;
+    }
+    (id, inbox)
+}
+
+fn said(inbox: &mut mpsc::Receiver<Packet>) -> Vec<(String, String)> {
+    std::iter::from_fn(|| inbox.try_recv().ok())
+        .filter(|p| p.id == wire::TEXT)
+        .map(|p| {
+            let mut r = wire::Reader::new(&p.body);
+            let name = r.utf().unwrap();
+            r.i32().unwrap();
+            r.i32().unwrap();
+            r.u8().unwrap();
+            r.utf().unwrap();
+            (name, r.utf().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn dr_terrible_cycles_twenty_seconds_out_with_gas_and_twenty_in_his_bubble() {
+    let (mut w, _) = arena();
+    let (boss, home) = doctor(&w);
+    let spawners: Vec<_> = w
+        .actors()
+        .filter(|e| (0x993..=0x996).contains(&e.kind))
+        .map(|e| (e.id, e.kind))
+        .collect();
+    assert_eq!(spawners.len(), 4);
+    for cycle in 0..5u64 {
+        let out = cycle % 4 * 2;
+        for (now, stage) in [(0, out), (19999, out), (20000, out + 1), (39999, out + 1)] {
+            tick(&mut w, boss, cycle * 40000 + now);
+            let bubble = stage % 2 == 1;
+            assert_eq!(w.entities[&boss].stage, Some(stage));
+            assert_eq!(
+                w.entities[&boss].condition & condition::bit(condition::INVINCIBLE) != 0,
+                bubble
+            );
+            assert_eq!(
+                matches!(
+                    w.lab_movement(boss).0,
+                    Motion::Protect {
+                        anchor: Anchor::Home,
+                        ..
+                    }
+                ),
+                bubble
+            );
+            // Gas only while he is out: 18 shots 20 degrees apart from all but the rotating safe spawner.
+            for &(id, kind) in &spawners {
+                let shots = w.lab_shots(id, home);
+                if bubble || kind == 0x993 + (cycle % 4) as u16 {
+                    assert!(shots.is_empty());
+                } else {
+                    assert_eq!(shots.len(), 18);
+                    assert!(
+                        shots
+                            .windows(2)
+                            .all(|s| ((s[1].1 - s[0].1).to_degrees() - 20.).abs() < 1e-3)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dr_terrible_cages_release_one_minion_each_while_fewer_than_four_live() {
+    let (mut w, _) = arena();
+    let (boss, home) = doctor(&w);
+    let cages: Vec<_> = w
+        .entities
+        .values()
+        .filter(|e| e.kind == lab::CAGE)
+        .map(|e| e.pos)
+        .collect();
+    // Two cages on each side wall; none at the north door or the south entrance.
+    assert_eq!(cages.len(), 4);
+    assert!(
+        cages
+            .iter()
+            .all(|c| (c.x - home.x).abs() == 9. && (c.y - home.y).abs() == 1.)
+    );
+    let caged = |w: &World| -> BTreeMap<i32, Pos> {
+        w.actors()
+            .filter(|e| e.parent == Some(boss) && matches!(e.kind, 0x1e23..=0x1e25))
+            .map(|e| (e.id, e.home))
+            .collect()
+    };
+    let bubble = |w: &mut World, k: u64| {
+        tick(w, boss, 40000 * k);
+        tick(w, boss, 40000 * k + 20000);
+        assert_eq!(w.entities[&boss].stage.unwrap() % 2, 1);
+    };
+    bubble(&mut w, 0);
+    let first = caged(&w);
+    assert_eq!(first.len(), 4);
+    for cage in &cages {
+        assert_eq!(
+            first.values().filter(|h| h.distance(*cage) < 0.1).count(),
+            1
+        );
+    }
+    bubble(&mut w, 1);
+    assert!(caged(&w).keys().eq(first.keys()));
+    let (&dead, &cage) = first.iter().next().unwrap();
+    w.remove_entity(dead);
+    bubble(&mut w, 2);
+    let second = caged(&w);
+    assert_eq!(second.len(), 4);
+    assert!(!second.contains_key(&dead));
+    assert_eq!(
+        second.values().filter(|h| h.distance(cage) < 0.1).count(),
+        1
+    );
+    let extra = Pos {
+        x: home.x - 9.,
+        y: home.y + 3.,
+    };
+    w.spawn_entity(lab::CAGE, extra, vec![]).unwrap();
+    bubble(&mut w, 3);
+    assert!(caged(&w).keys().eq(second.keys()));
+    let mut kinds = BTreeSet::new();
+    for k in 4..14 {
+        for id in caged(&w).into_keys() {
+            w.remove_entity(id);
+        }
+        bubble(&mut w, k);
+        let released = caged(&w);
+        assert_eq!(released.len(), 4);
+        assert_eq!(
+            released
+                .values()
+                .map(|h| (h.x.to_bits(), h.y.to_bits()))
+                .collect::<BTreeSet<_>>()
+                .len(),
+            4
+        );
+        kinds.extend(released.keys().map(|id| w.entities[id].kind));
+    }
+    assert_eq!(kinds, BTreeSet::from([0x1e23, 0x1e24, 0x1e25]));
+}
+
+#[test]
+fn dr_terrible_experiments_heal_him_inside_his_bubble_up_to_full() {
+    let (mut w, _) = arena();
+    let (boss, home) = doctor(&w);
+    tick(&mut w, boss, 0);
+    tick(&mut w, boss, 20000);
+    assert_ne!(
+        w.entities[&boss].condition & condition::bit(condition::INVINCIBLE),
+        0
+    );
+    let maximum = w.content.objects[&lab::BOSS].hp;
+    w.entities.get_mut(&boss).unwrap().hp = maximum - 700;
+    let healer = w
+        .spawn_entity(
+            0x1e23,
+            Pos {
+                x: home.x + 4.,
+                y: home.y,
+            },
+            vec![],
+        )
+        .unwrap();
+    w.entities
+        .get_mut(&healer)
+        .unwrap()
+        .parent
+        .set(Some(boss), healer, &mut w.timed_ids);
+    assert_eq!(
+        w.lab_movement(healer),
+        (
+            Motion::Protect {
+                anchor: Anchor::Parent,
+                distance: 1.
+            },
+            lab::profile(0x1e23).speed
+        )
+    );
+    let (player, mut inbox) = listener(&mut w, 1, Some(home));
+    w.players
+        .get_mut(&player)
+        .unwrap()
+        .known
+        .extend([boss, healer]);
+    let hp = |w: &World| w.entities[&boss].hp;
+    w.lab_mechanics(healer, None, 0).unwrap();
+    assert_eq!(hp(&w), maximum - 700);
+    w.entities.get_mut(&healer).unwrap().pos.x = home.x + 2.;
+    for (wait, expected) in [(0, 200), (0, 200), (2499, 200), (1, 0), (2500, 0)] {
+        w.now += wait;
+        w.lab_mechanics(healer, None, 0).unwrap();
+        assert_eq!(hp(&w), maximum - expected);
+    }
+    let shown: Vec<_> = std::iter::from_fn(|| inbox.try_recv().ok())
+        .filter(|p| p.id == wire::NOTIFICATION)
+        .map(|p| {
+            let mut r = wire::Reader::new(&p.body);
+            assert_eq!(r.i32().unwrap(), boss);
+            r.utf().unwrap()
+        })
+        .collect();
+    assert_eq!(shown, ["+500", "+200"]);
+}
+
+#[test]
+fn dr_terrible_tosses_every_eight_seconds_at_players_within_ten_tiles() {
+    let (mut w, _) = arena();
+    let (boss, home) = doctor(&w);
+    let near = [
+        Pos {
+            x: home.x,
+            y: home.y + 9.,
+        },
+        Pos {
+            x: home.x - 6.,
+            y: home.y,
+        },
+    ];
+    let far = Pos {
+        x: home.x + 7.5,
+        y: home.y + 7.5,
+    };
+    let mut players = Vec::new();
+    for (n, pos) in near.iter().chain([&far]).enumerate() {
+        assert!(w.walkable(*pos));
+        players.push(listener(&mut w, n as i32 + 1, Some(*pos)).0);
+    }
+    let mut seen = BTreeSet::new();
+    let mut landed = Vec::new();
+    let mut run = |w: &mut World, span: std::ops::Range<u64>| {
+        for now in span.step_by(250) {
+            tick(w, boss, now);
+            for e in w.actors().filter(|e| {
+                e.parent == Some(boss) && matches!(e.kind, 0x978 | 0x12aa) && seen.insert(e.id)
+            }) {
+                assert!(near.iter().any(|p| p.distance(e.pos) < 0.01));
+                landed.push((now, e.kind));
+            }
+        }
+    };
+    run(&mut w, 0..60000);
+    for id in &players[..2] {
+        w.players.get_mut(id).unwrap().pos = far;
+    }
+    run(&mut w, 60000..100000);
+    // A potion, a turret and a potion per 20 s gas phase; nothing from the bubble or beyond 10 tiles.
+    assert_eq!(
+        landed,
+        [
+            (1500, 0x978),
+            (9500, 0x12aa),
+            (17500, 0x978),
+            (41500, 0x978),
+            (49500, 0x12aa),
+            (57500, 0x978)
+        ]
+    );
+}
+
+#[test]
+fn dr_terrible_rage_stays_out_without_gas_or_turrets() {
+    let (mut w, _) = arena();
+    let (boss, home) = doctor(&w);
+    listener(
+        &mut w,
+        1,
+        Some(Pos {
+            x: home.x - 6.,
+            y: home.y,
+        }),
+    );
+    tick(&mut w, boss, 0);
+    w.entities.get_mut(&boss).unwrap().hp = w.content.objects[&lab::BOSS].hp / 5 - 1;
+    let mut landed = Vec::new();
+    for now in (250..=60000).step_by(250) {
+        let before = w.actors().filter(|e| e.parent == Some(boss)).count();
+        tick(&mut w, boss, now);
+        let e = &w.entities[&boss];
+        assert_eq!(e.stage, Some(8));
+        assert_eq!(e.condition & condition::bit(condition::INVINCIBLE), 0);
+        assert!(
+            w.actors()
+                .filter(|e| (0x993..=0x996).contains(&e.kind))
+                .all(|e| w.lab_shots(e.id, home).is_empty())
+        );
+        if w.actors().filter(|e| e.parent == Some(boss)).count() > before {
+            landed.push(now);
+        }
+    }
+    assert_eq!(
+        landed,
+        [1500, 1750, 9750, 17750, 25750, 33750, 41750, 49750, 57750]
+    );
+    assert!(!w.actors().any(|e| e.kind == 0x12aa));
+    assert_eq!(
+        w.actors()
+            .filter(|e| e.parent == Some(boss) && e.kind == 0x978)
+            .count(),
+        9
+    );
+}
+
+#[test]
+fn lab_bosses_taunt_on_phases_door_and_death() {
+    let (mut w, creation) = arena();
+    let (boss, home) = doctor(&w);
+    let (_, mut near) = listener(&mut w, 1, Some(home));
+    let (away_id, mut away) = listener(&mut w, 2, None);
+    assert!(w.players[&away_id].pos.distance(home) >= 20.);
+    fn heard(inbox: &mut mpsc::Receiver<Packet>, speaker: &str, lines: &[&str]) {
+        let lines_heard = said(inbox);
+        assert_eq!(lines_heard.len(), lines.len().min(1));
+        for (name, text) in lines_heard {
+            assert_eq!(name, speaker);
+            assert!(lines.contains(&text.as_str()), "unexpected taunt {text}");
+        }
+    }
+    tick(&mut w, boss, 0);
+    heard(&mut near, "#Dr Terrible", super::lab::OUT_TAUNTS);
+    tick(&mut w, boss, 9999);
+    heard(&mut near, "#Dr Terrible", &[]);
+    tick(&mut w, boss, 10000);
+    heard(&mut near, "#Dr Terrible", super::lab::OUT_TAUNTS);
+    tick(&mut w, boss, 20000);
+    heard(&mut near, "#Dr Terrible", super::lab::BUBBLE_TAUNTS);
+    tick(&mut w, boss, 35000);
+    heard(&mut near, "#Dr Terrible", &[]);
+    heard(&mut away, "#Dr Terrible", &[]);
+    // Horrific Creation is heard everywhere in the Lab, not only near its sealed room.
+    let defeated = w.remove_entity(boss);
+    w.lab_death(&defeated).unwrap();
+    for inbox in [&mut near, &mut away] {
+        heard(inbox, "#Horrific Creation", &["WHO KILL MASTER? RAHHHH!"]);
+    }
+    w.cleared = true;
+    let coils: Vec<_> = w
+        .actors()
+        .filter(|e| e.kind == lab::TESLA)
+        .map(|e| e.id)
+        .collect();
+    for coil in coils {
+        w.remove_entity(coil);
+    }
+    let position = w.entities[&creation].pos;
+    w.lab_mechanics(creation, None, 0).unwrap();
+    for inbox in [&mut near, &mut away] {
+        heard(
+            inbox,
+            "#Horrific Creation",
+            &["Me door is open. Come let me crush you!"],
+        );
+    }
+    // Fight taunts need a present player and come at most every 10 s.
+    w.lab_mechanics(creation, Some(position), 0).unwrap();
+    w.now += 10000;
+    w.lab_mechanics(creation, None, 0).unwrap();
+    heard(&mut near, "#Horrific Creation", &[]);
+    w.lab_mechanics(creation, Some(position), 0).unwrap();
+    heard(&mut away, "#Horrific Creation", super::lab::CREATION_TAUNTS);
+}
+
+#[test]
+fn dungeon_escaped_experiment_heals_a_crusher_within_three_tiles() {
+    let (mut w, _) = arena();
+    let (_, home) = doctor(&w);
+    let crusher = w.spawn_entity(0x983, home, vec![]).unwrap();
+    let maximum = w.content.objects[&0x983].hp;
+    w.entities.get_mut(&crusher).unwrap().hp = maximum - 1000;
+    let healer = w
+        .spawn_entity(
+            0x981,
+            Pos {
+                x: home.x + 3.,
+                y: home.y,
+            },
+            vec![],
+        )
+        .unwrap();
+    for (wait, step, expected) in [
+        (0, 0., 700),
+        (0, 0., 700),
+        (2500, 0., 400),
+        (2500, 0.5, 400),
+    ] {
+        w.now += wait;
+        w.entities.get_mut(&healer).unwrap().pos.x += step;
+        w.lab_mechanics(healer, None, 0).unwrap();
+        assert_eq!(w.entities[&crusher].hp, maximum - expected);
+    }
+}
+
+#[test]
+fn enforcer_death_releases_one_to_three_mini_bots() {
+    let (mut w, _) = arena();
+    let (_, home) = doctor(&w);
+    let mut counts = BTreeSet::new();
+    for _ in 0..60 {
+        let enforcer = w.spawn_entity(0x982, home, vec![]).unwrap();
+        let defeated = w.remove_entity(enforcer);
+        w.lab_death(&defeated).unwrap();
+        let bots: Vec<_> = w
+            .actors()
+            .filter(|e| e.kind == 0x979 && e.pos.distance(home) < 0.5)
+            .map(|e| e.id)
+            .collect();
+        counts.insert(bots.len());
+        for id in bots {
+            w.remove_entity(id);
+        }
+    }
+    assert_eq!(counts, BTreeSet::from([1, 2, 3]));
 }
