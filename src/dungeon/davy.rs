@@ -159,6 +159,9 @@ pub mod tuning {
     pub const GREEN: usize = 5;
     pub const RED: usize = 1;
     pub const YELLOW: usize = 3;
+    /// Purple rooms besides the start: the green key's ("green key is in a blue room", youtu.be/3BJGr4JLXu0
+    /// 2012-08-13 t=14; the purple key is "blue" there).
+    pub const PURPLE: usize = 1;
     /// Enemy packs per 12-tile hall module or room (a guess).
     pub const PACKS: i32 = 1;
     /// Square world the layout is centred in, as in nilly.
@@ -559,15 +562,22 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>)> {
         .filter(|&i| !nodes[i].t.hall() && nodes[i].color.is_none())
         .collect();
     rooms.shuffle(&mut rng);
-    let colors = [vec![2; RED], vec![1; GREEN], vec![3; YELLOW]].concat();
+    let colors = [
+        vec![2; RED],
+        vec![1; GREEN],
+        vec![3; YELLOW],
+        vec![0; PURPLE],
+    ]
+    .concat();
     ensure!(
-        rooms.len() > colors.len(),
-        "Davy layout lacks a doorless room for the green key"
+        rooms.len() >= colors.len(),
+        "Davy layout lacks a room for every coloured door"
     );
     for (&i, c) in rooms.iter().zip(colors) {
         nodes[i].color = Some(c);
     }
-    // Purple in the start, green in a doorless room, red behind green, yellow in the red room.
+    // Every key but purple waits behind a closed door of the colour before it: "green key is in a blue room / red key
+    // is in a green room / yellow key is in a red room" (youtu.be/3BJGr4JLXu0 2012-08-13 t=14).
     let holders = [0, rooms[RED + GREEN + YELLOW], rooms[RED], rooms[0]];
 
     let (x0, y0, x1, y1) = bounds(nodes.iter().map(|n| n.rect).chain(gaps.iter().copied()));
@@ -844,12 +854,31 @@ mod tests {
                     "seed {seed}: key {c} early"
                 );
             }
+            // Every key but purple sits in a leaf room whose neck is shut, at generation, by the colour before it.
+            let door = |i: usize| map.cells[i].object.and_then(door_color);
+            for (c, &key) in KEYS.iter().enumerate().skip(1) {
+                let room = owner[find(key)].unwrap();
+                let gate: Vec<_> = (0..map.cells.len())
+                    .filter(|&i| owner[i] == Some(room) && door(i).is_some())
+                    .collect();
+                assert!(
+                    !nodes[room].t.hall()
+                        && nodes[room].color == Some(c - 1)
+                        && gate.len() == 2
+                        && gate.iter().all(|&i| door(i) == Some(c - 1)),
+                    "seed {seed}: key {c} room door"
+                );
+            }
+            // Purple shuts the start and the green key's room, nothing else.
+            let green = owner[find(KEYS[1])];
             let purple: Vec<_> = (0..map.cells.len())
-                .filter(|&i| map.cells[i].object.and_then(door_color) == Some(0))
+                .filter(|&i| door(i) == Some(0))
                 .collect();
             assert!(
-                purple.len() == 2 && purple.iter().all(|&i| owner[i] == Some(0)),
-                "seed {seed}: purple door"
+                purple.len() == 4
+                    && purple.iter().filter(|&&i| owner[i] == Some(0)).count() == 2
+                    && purple.iter().filter(|&&i| owner[i] == green).count() == 2,
+                "seed {seed}: purple doors"
             );
             let (davy, w) = (find(BOSS) as i32, map.width);
             let lamps: Vec<_> = (0..map.cells.len() as i32)
