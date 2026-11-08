@@ -341,6 +341,52 @@ fn lab_pool_remedy_is_actor_driven_source_aware_and_player_local() {
 }
 
 #[test]
+fn lab_pools_leave_the_l_room_walkway_dry() {
+    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let map = lab::generate(&content, 12351).unwrap();
+    let mut w = World::new(content, Arc::new(map)).unwrap();
+    let mut character = super::movement_tests::fixture(0xa9, false)
+        .0
+        .players
+        .values()
+        .next()
+        .unwrap()
+        .character
+        .clone();
+    character.id = 7;
+    character.account = 7;
+    let id = w.enter(character, None).unwrap();
+    let ground = |w: &World, x: i32, y: i32| w.map.cells[(y * w.map.width + x) as usize].ground;
+    // A grate tile right beside a Hexxer's 3x3, and a vat tile inside one.
+    let pools: Vec<_> = w
+        .actors()
+        .filter(|e| e.kind == lab::HEXXER)
+        .map(|e| (e.pos.x as i32, e.pos.y as i32))
+        .collect();
+    let beside = |w: &World, wet: bool| {
+        pools.iter().find_map(|&(x, y)| {
+            (-1..=1)
+                .flat_map(|a| (-1..=1).map(move |b| (x + a, y + b)))
+                .find(|&(x, y)| {
+                    (ground(w, x, y) == lab::BAD_VAT) == wet && (wet || ground(w, x, y) != 0xff)
+                })
+        })
+    };
+    let dry = beside(&w, false).expect("a dry tile inside some Hexxer's reach");
+    let wet = beside(&w, true).unwrap();
+    for ((x, y), hexed) in [(dry, false), (wet, true)] {
+        let player = w.players.get_mut(&id).unwrap();
+        player.lab_conditions = 0;
+        player.pos = Pos {
+            x: x as f32 + 0.5,
+            y: y as f32 + 0.5,
+        };
+        w.lab_step();
+        assert_eq!(w.players[&id].lab_conditions != 0, hexed, "({x}, {y})");
+    }
+}
+
+#[test]
 fn lab_pool_blue_precedence_pause_and_terminal_player_cleanup() {
     let (mut w, id) = super::movement_tests::fixture(0xa9, false);
     let pool = condition::bit(condition::HEXED) | condition::bit(condition::SPEEDY) | STUNNED;

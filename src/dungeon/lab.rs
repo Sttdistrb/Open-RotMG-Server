@@ -9,6 +9,9 @@ use std::{collections::BTreeMap, sync::LazyLock};
 pub const BOSS: u16 = 0x976;
 pub const HEXXER: u16 = 0x1e15;
 pub const DEHEXXER: u16 = 0x1e16;
+/// Lab Bad Vat Rug (Hexxer vats) and Lab Good Vat Rug (DeHexxer vats).
+pub const BAD_VAT: u8 = 0xa9;
+pub const GOOD_VAT: u8 = 0xa7;
 pub const CAGE: u16 = 0x892;
 pub const BUBBLE: u16 = 0x1e22;
 pub const TESLA: u16 = 0x188a;
@@ -709,6 +712,38 @@ mod tests {
                     .all(|n| count(n) == 1)
             );
             assert!(path[1..=2].iter().any(|&i| nodes[i].name == "l_room"));
+            // The L room's grate walkway joins its two doors without touching a vat.
+            let l = nodes.iter().find(|n| n.name == "l_room").unwrap();
+            let r = l.rect;
+            let cell = |x: i32, y: i32| &map.cells[(y * map.width + x) as usize];
+            let doors: Vec<_> = (r.y..r.y + r.h)
+                .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    (x == r.x || y == r.y || x == r.x + r.w - 1 || y == r.y + r.h - 1)
+                        && cell(x, y).object.is_none()
+                        && cell(x, y).ground != 0xff
+                })
+                .collect();
+            let dry = |x: i32, y: i32| {
+                (r.x..r.x + r.w).contains(&x)
+                    && (r.y..r.y + r.h).contains(&y)
+                    && cell(x, y).object.is_none()
+                    && !matches!(cell(x, y).ground, 0xa9 | 0xff)
+            };
+            let mut seen = vec![doors[0]];
+            let mut queue = vec![doors[0]];
+            while let Some((x, y)) = queue.pop() {
+                for q in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                    if dry(q.0, q.1) && !seen.contains(&q) {
+                        seen.push(q);
+                        queue.push(q);
+                    }
+                }
+            }
+            assert!(
+                doors.iter().all(|d| seen.contains(d)),
+                "seed {seed}: L room walkway"
+            );
             assert!(
                 path[1..=tuning::PATH_ROOMS]
                     .iter()

@@ -71,21 +71,30 @@ impl World {
             if player.paused {
                 continue;
             }
+            // Pools act on players standing in a vat, so a walkway beside one stays dry.
+            let wet = matches!(
+                self.map.cells
+                    [(player.pos.y as i32 * self.map.width + player.pos.x as i32) as usize]
+                    .ground,
+                lab::BAD_VAT | lab::GOOD_VAT
+            );
             let inside = |center: Pos| {
                 (center.x as i32 - player.pos.x as i32).abs() < 2
                     && (center.y as i32 - player.pos.y as i32).abs() < 2
             };
             // Actor geometry is reconstructed, not inferred from particle extents or water IDs; blue wins overlaps.
-            let blue = pools
-                .iter()
-                .any(|(kind, pos)| *kind == lab::DEHEXXER && inside(*pos));
+            let blue = wet
+                && pools
+                    .iter()
+                    .any(|(kind, pos)| *kind == lab::DEHEXXER && inside(*pos));
             let old = player.lab_conditions;
             if blue {
                 player.lab_conditions = 0;
                 player.statuses.remove(&condition::HEXED);
-            } else if pools
-                .iter()
-                .any(|(kind, pos)| *kind == lab::HEXXER && inside(*pos))
+            } else if wet
+                && pools
+                    .iter()
+                    .any(|(kind, pos)| *kind == lab::HEXXER && inside(*pos))
             {
                 player.lab_conditions =
                     condition::bit(condition::HEXED) | condition::bit(condition::SPEEDY) | STUNNED;
