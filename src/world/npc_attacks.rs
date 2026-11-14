@@ -193,6 +193,9 @@ impl World {
             }
             return Ok(Some(schedule));
         }
+        if crate::dungeon::tomb::BOSSES.contains(&e.kind) {
+            return Ok(Some(self.tomb_boss_schedule(id, elapsed)?));
+        }
         if crate::dungeon::tomb::contains(e.kind) {
             return Ok(Some(crate::encounter::tomb::schedule(
                 e.kind,
@@ -422,6 +425,16 @@ impl World {
                 }
             };
             match attack.action {
+                // An `auto` GrenadeToss lands `range` tiles away along its angle, and only while someone is near.
+                Action::Grenade { radius, damage } if matches!(attack.aim, Aim::Fixed(_)) => {
+                    let landing = Pos {
+                        x: pos.x + attack.range * heading.cos(),
+                        y: pos.y + attack.range * heading.sin(),
+                    };
+                    if target.is_some() && self.walkable(landing) {
+                        self.throw_grenade(id, landing, radius, damage)?;
+                    }
+                }
                 Action::Grenade { radius, damage } => {
                     self.throw_grenade(
                         id,

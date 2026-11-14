@@ -15,6 +15,13 @@ fn entries(content: &Content, kind: u16, picks: &[(f64, Pick)]) -> Vec<Value> {
                     "Doom Bow additionally requires at least {} damage (15% HP).",
                     (content.objects[&kind].hp * 15 + 99) / 100
                 )
+            } else if let (crate::dungeon::tomb::SPHINX, Pick::Item(item)) = (kind, pick) {
+                let permille = sphinx_threshold_permille(*item);
+                format!(
+                    "Requires at least {} damage ({}% HP).",
+                    (i64::from(content.objects[&kind].hp) * permille + 999) / 1000,
+                    permille as f64 / 10.
+                )
             } else {
                 String::new()
             };
@@ -72,7 +79,7 @@ fn rules(content: &Content, kind: u16) -> (String, String, &'static str) {
     } else if kind == crate::dungeon::beach::BUM {
         "One private winner: the highest-damage eligible contributor.".into()
     } else if private(kind) {
-        let suffix = if matches!(kind, trench::HERMIT | tomb::SPHINX) {
+        let suffix = if kind == trench::HERMIT {
             " Stat-potion minimums are encounter-wide, not guaranteed to every player."
         } else {
             ""
