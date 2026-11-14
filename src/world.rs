@@ -89,6 +89,7 @@ pub(crate) mod native_lag;
 mod tick_stats;
 mod tomb;
 mod tracked;
+mod trench_ai;
 
 pub(crate) use chat::{chat_error, chat_info, chat_private, validate as validate_chat};
 pub use endgame::ForcedTransfer;
@@ -205,6 +206,8 @@ pub struct EntityData {
     next_shot: u64,
     #[serde(skip)]
     attacks: crate::encounter::attacks::Clocks,
+    #[serde(skip)]
+    trench: trench_ai::Clocks,
     activated: Option<u64>,
     stage: Option<u64>,
     parent: tracked::Tracked<i32>,
@@ -388,6 +391,7 @@ pub struct Player {
     predicted_deaths: BTreeMap<i32, (u8, Option<u64>)>,
     ground_hits: BTreeMap<usize, i32>,
     oxygen: i32,
+    breath: trench_ai::Breath,
     tiles: BTreeSet<(i16, i16)>,
     tile_updates: Vec<(i16, i16, u8)>,
     tile_scan: Option<(i32, i32)>,
@@ -829,6 +833,7 @@ pub struct World {
     named_births: Vec<named_births::Birth>,
     lab_tosses: Vec<lab::Toss>,
     manor_births: Vec<manor::Toss>,
+    trench_births: Vec<trench_ai::Toss>,
     lava_patches: BTreeMap<usize, (u64, u8)>,
     locker: Option<davy::Locker>,
     ability_state: abilities::State,
@@ -3021,6 +3026,7 @@ impl World {
                                 | crate::dungeon::jungle::initial_condition(kind)
                                 | crate::dungeon::davy::initial_condition(kind)
                                 | crate::dungeon::tomb::initial_condition(kind)
+                                | crate::dungeon::trench::initial_condition(kind)
                                 | if o.stasis_immune {
                                     crate::condition::bit(crate::condition::STASIS_IMMUNE)
                                 } else {
@@ -3041,6 +3047,7 @@ impl World {
                             damage: BTreeMap::new(),
                             next_shot: 0,
                             attacks: Default::default(),
+                            trench: Default::default(),
                             activated: None,
                             stage: None,
                             parent: Default::default(),
@@ -3165,6 +3172,7 @@ impl World {
             named_births: Vec::new(),
             lab_tosses: Vec::new(),
             manor_births: Vec::new(),
+            trench_births: Vec::new(),
             lava_patches: BTreeMap::new(),
             locker: None,
             ability_state: abilities::State::default(),
@@ -3404,6 +3412,7 @@ impl World {
                         | crate::dungeon::jungle::initial_condition(kind)
                         | crate::dungeon::davy::initial_condition(kind)
                         | crate::dungeon::tomb::initial_condition(kind)
+                        | crate::dungeon::trench::initial_condition(kind)
                         | (if kind == 0x91a {
                             crate::condition::bit(crate::condition::INVULNERABLE)
                         } else {
@@ -3426,6 +3435,7 @@ impl World {
                     damage: BTreeMap::new(),
                     next_shot: 0,
                     attacks: Default::default(),
+                    trench: Default::default(),
                     activated: None,
                     stage: None,
                     parent: Default::default(),
@@ -3747,6 +3757,7 @@ impl World {
                 predicted_deaths: BTreeMap::new(),
                 ground_hits: BTreeMap::new(),
                 oxygen: if self.name == "Ocean Trench" { 100 } else { -1 },
+                breath: Default::default(),
                 tiles: BTreeSet::new(),
                 tile_updates: vec![],
                 tile_scan: None,
@@ -6483,6 +6494,10 @@ impl World {
                         | crate::dungeon::snake::BOSS
                         // Spider Den is included in period Realm-portal completion guidance: https://anticosmic.blogspot.com/2012/04/fame-farming.html#tunnel_rat
                         | crate::dungeon::spider::BOSS
+                        // Both 2012 Trench clears leave by a Realm Portal: "Connecting to Realm" in
+                        // https://www.youtube.com/watch?v=ONyp1a7aN8s (2012-04-10) t=575 and the sand Realm in
+                        // https://www.youtube.com/watch?v=WFcQwMhz9SE (2012-05-29) t=217.
+                        | crate::dungeon::trench::THESSAL
                         | crate::dungeon::jungle::BOSS
                         | crate::dungeon::beach::BOSS
                         | crate::dungeon::davy::BOSS
@@ -6513,7 +6528,11 @@ impl World {
                         "Manor completion requires one authored arena marker"
                     );
                     sites[0]
-                } else if defeated.kind == crate::dungeon::spider::BOSS {
+                } else if matches!(
+                    defeated.kind,
+                    crate::dungeon::spider::BOSS | crate::dungeon::trench::THESSAL
+                ) {
+                    // Build 122.3 (2012-03-31): "Dungeon exits spawn in a fixed location instead of where boss died".
                     // The Realm Portal appears at the arena centre (Build 122.3, 2012-03-31; 2 videos), not where she wandered to.
                     defeated.home
                 } else {
@@ -6973,6 +6992,12 @@ impl World {
                 0xd90 | 0xd7e => 8.,
                 0xd82 | 0xd83 => 10.,
                 0x925 => 30.,
+                // Thessal's Release 7.0 attacks are `auto` and her bomb tosses reach 18 tiles.
+                crate::dungeon::trench::THESSAL => 20.,
+                // Spawners keep their beasts ready and coral bombs keep their fuses.
+                crate::dungeon::trench::SPAWNER
+                | crate::dungeon::trench::BOMB
+                | crate::dungeon::trench::SHARD => 40.,
                 crate::endgame::ORYX => 20.,
                 0x65a..=0x65d => 15.,
                 _ => 12.,
