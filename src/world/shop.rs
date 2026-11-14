@@ -11,7 +11,8 @@ fn price(item: &Object) -> Option<(i32, u8)> {
         // Target-era offer, not later timed boosters: wikiwiki.jp/rmd/version/build123.5.0.
         0xc42 => (100, 0),
         0xc2e => (200, 0),
-        0xc11 => (300, 0),
+        // Build 122 (2012-02-13): "Key is available for 390 gold at Rank 4".
+        0xc11 => (390, 0),
         0x710 => (400, 0),
         0xb3e => (11250, 1),
         // The recovered stock has five doses; retain the comparator's fixed elixir offer.
@@ -124,6 +125,8 @@ pub(super) fn configure(e: &mut Entity, content: &Content) -> Result<Offer> {
         45,
         if matches!(item.kind, 0xa50 | 0xa51) {
             7
+        } else if item.kind == 0xc11 {
+            4
         } else {
             0
         },
