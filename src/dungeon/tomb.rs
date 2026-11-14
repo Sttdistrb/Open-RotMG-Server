@@ -2,7 +2,7 @@ use crate::{
     content::{Cell, Content, Map},
     encounter::{Motion, Profile},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 use std::f32::consts::TAU;
 
@@ -72,65 +72,253 @@ pub fn validate(content: &Content, kind: u16) -> Result<()> {
     Ok(())
 }
 
-fn center(room: usize) -> (i32, i32) {
-    (16 + room as i32 % 5 * 32, 16 + room as i32 / 5 * 32)
+// The Release 7.0 dungeon definition (data/reference/release-7.0/xml/dungeons.xml, "Tomb of the Ancients"): a 256-tile map;
+// the start room is the boss arena; a main branch of 7 rooms ends in a 28-32 tile sarcophagus room; 4 sub-branches of
+// 3-5 rooms end in a 12-radius Gold Tile treasure circle (15 %) or a 24-28 tile Missing Tile sarcophagus room (85 %);
+// rooms are 20-28 tile rectangles joined by 2-wide, 10-long Sandstone halls. Five event rooms per Tomb match the
+// May 2012 wiki: https://web.archive.org/web/20120516152646id_/http://forums.wildshadow.com/wiki/realm-mad-god/tomb-ancients
+pub const SIZE: i32 = 256;
+const MAIN_BRANCH: usize = 7;
+const SUB_BRANCHES: usize = 4;
+const HALL: i32 = 10;
+const TREASURE_RADIUS: i32 = 12;
+const TREASURE_CHANCE: f64 = 0.15;
+/// Half-width of the boss arena floor (37×37 inside its walls in 2012 minimaps); the original
+/// `tombOfTheAncientsBoss.jm` is not public: https://archive.org/details/youtube-Igu8lFDRHg0 t=1244, t=1980.
+const ARENA: i32 = 18;
+const SANDSTONE: u8 = 0xe0;
+const CRACKED: u8 = 0xe1;
+const SAND_COVERED: u8 = 0xe2;
+const GOLD: u8 = 0xe4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    Start,
+    Default,
+    End,
+    Objective,
+    Treasure,
 }
-fn footprint_centers(seed: u64, events: &[usize]) -> [(i32, i32); 25] {
-    // Placement must not consume graph, room-size, corridor or encounter RNG draws.
-    let mut rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0x746f_6d62_706c_6163);
-    std::array::from_fn(|room| {
-        let (x, y) = center(room);
-        // Pin all eight neighbors so shifted floors cannot change the boss boundary walls.
-        if room == 12
-            || [6, 7, 8, 11, 13, 16, 17, 18].contains(&room)
-            || events.contains(&room)
-            || room % 7 == 0
-        {
-            (x, y)
-        } else {
-            (x + rng.gen_range(-3..=3), y + rng.gen_range(-3..=3))
-        }
-    })
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
 }
-fn index(x: i32, y: i32) -> usize {
-    (y * 164 + x) as usize
-}
-// Reconstructed map-wide bands avoid room seams: https://discord.com/channels/1558662335076376578/1558662336439386185/1563883820896493629
-fn missing_tile_at(x: i32, y: i32, phase: i32) -> bool {
-    (x + 2 * y + phase).rem_euclid(13) < 3
-}
-fn apply_floor_pattern(map: &mut Map, rooms: &[usize], events: &[usize], phase: i32) {
-    for y in 0..map.height {
-        for x in 0..map.width {
-            let cell = &mut map.cells[(y * map.width + x) as usize];
-            if cell.region != 0
-                || !matches!(cell.ground, 0xe0 | 0xe2)
-                || !missing_tile_at(x, y, phase)
-            {
-                continue;
-            }
-            let protected = rooms.iter().any(|&room| {
-                let extent = if room == 12 {
-                    19
-                } else if events.contains(&room) || room % 7 == 0 {
-                    10
-                } else {
-                    return false;
-                };
-                let (cx, cy) = center(room);
-                (x - cx).abs() <= extent && (y - cy).abs() <= extent
-            });
-            if !protected {
-                cell.ground = MISSING_TILE;
-            }
+impl Rect {
+    fn sized(x0: i32, y0: i32, w: i32, h: i32) -> Self {
+        Self {
+            x0,
+            y0,
+            x1: x0 + w - 1,
+            y1: y0 + h - 1,
         }
     }
+    pub fn center(&self) -> (i32, i32) {
+        ((self.x0 + self.x1) / 2, (self.y0 + self.y1) / 2)
+    }
+    fn clear_of(&self, other: &Rect, gap: i32) -> bool {
+        self.x1 + gap < other.x0
+            || other.x1 + gap < self.x0
+            || self.y1 + gap < other.y0
+            || other.y1 + gap < self.y0
+    }
 }
-fn adjacent(a: usize, b: usize) -> bool {
-    let (x, y) = (a % 5, a / 5);
-    let (u, v) = (b % 5, b / 5);
-    x.abs_diff(u) + y.abs_diff(v) == 1
-        || ((a == 12 || b == 12) && x.abs_diff(u) == 1 && y.abs_diff(v) == 1)
+
+/// One generated room and the hall that joins it to the room it grew from.
+#[derive(Clone, Copy, Debug)]
+pub struct Placed {
+    pub room: Room,
+    pub rect: Rect,
+    pub hall: Option<Rect>,
+}
+
+fn room_size(room: Room, rng: &mut impl Rng) -> (i32, i32) {
+    match room {
+        Room::Start => (2 * ARENA + 1, 2 * ARENA + 1),
+        Room::Default => (rng.gen_range(20..=28), rng.gen_range(20..=28)),
+        Room::End => (rng.gen_range(28..=32), rng.gen_range(28..=32)),
+        Room::Objective => (rng.gen_range(24..=28), rng.gen_range(24..=28)),
+        Room::Treasure => (2 * TREASURE_RADIUS + 1, 2 * TREASURE_RADIUS + 1),
+    }
+}
+
+fn attach(placed: &[Placed], parent: usize, room: Room, rng: &mut impl Rng) -> Option<Placed> {
+    let (w, h) = room_size(room, rng);
+    let from = placed[parent].rect;
+    for _ in 0..40 {
+        let horizontal = rng.gen_bool(0.5);
+        let forward = rng.gen_bool(0.5);
+        // The 2-wide hall needs a 4-tile overlap so it never runs along a wall; circles meet it on their axis.
+        let (rect, hall) = if horizontal {
+            let x0 = if forward {
+                from.x1 + 1 + HALL
+            } else {
+                from.x0 - HALL - w
+            };
+            let y0 = rng.gen_range(from.y0 - h + 6..=from.y1 - 5);
+            let rect = Rect::sized(x0, y0, w, h);
+            // Halls run along the middle of the span the two rooms share.
+            let y = if room == Room::Treasure {
+                rect.center().1
+            } else {
+                (from.y0.max(rect.y0) + from.y1.min(rect.y1)) / 2
+            };
+            if y < from.y0 + 2 || y > from.y1 - 3 {
+                continue;
+            }
+            let (a, b) = if forward {
+                (from.x1 + 1, x0 - 1)
+            } else {
+                (x0 + w, from.x0 - 1)
+            };
+            (
+                rect,
+                Rect {
+                    x0: a,
+                    y0: y,
+                    x1: b,
+                    y1: y + 1,
+                },
+            )
+        } else {
+            let y0 = if forward {
+                from.y1 + 1 + HALL
+            } else {
+                from.y0 - HALL - h
+            };
+            let x0 = rng.gen_range(from.x0 - w + 6..=from.x1 - 5);
+            let rect = Rect::sized(x0, y0, w, h);
+            let x = if room == Room::Treasure {
+                rect.center().0
+            } else {
+                (from.x0.max(rect.x0) + from.x1.min(rect.x1)) / 2
+            };
+            if x < from.x0 + 2 || x > from.x1 - 3 {
+                continue;
+            }
+            let (a, b) = if forward {
+                (from.y1 + 1, y0 - 1)
+            } else {
+                (y0 + h, from.y0 - 1)
+            };
+            (
+                rect,
+                Rect {
+                    x0: x,
+                    y0: a,
+                    x1: x + 1,
+                    y1: b,
+                },
+            )
+        };
+        let inside = rect.x0 >= 3 && rect.y0 >= 3 && rect.x1 < SIZE - 3 && rect.y1 < SIZE - 3;
+        // Rooms keep a wall and a gap from every other room and hall; the new hall only touches its two rooms.
+        let free = placed.iter().enumerate().all(|(i, p)| {
+            rect.clear_of(&p.rect, 3)
+                && p.hall.is_none_or(|h| rect.clear_of(&h, 3))
+                && (i == parent || hall.clear_of(&p.rect, 2))
+                && p.hall.is_none_or(|h| hall.clear_of(&h, 2))
+        });
+        if inside && free {
+            return Some(Placed {
+                room,
+                rect,
+                hall: Some(hall),
+            });
+        }
+    }
+    None
+}
+
+/// Lays out the start arena, the main branch and the four sub-branches.
+pub fn layout(rng: &mut impl Rng) -> Result<Vec<Placed>> {
+    for _ in 0..500 {
+        let start = Rect::sized(
+            SIZE / 2 - ARENA,
+            SIZE / 2 - ARENA,
+            2 * ARENA + 1,
+            2 * ARENA + 1,
+        );
+        let mut placed = vec![Placed {
+            room: Room::Start,
+            rect: start,
+            hall: None,
+        }];
+        let mut complete = true;
+        for n in 1..=MAIN_BRANCH {
+            let room = if n == MAIN_BRANCH {
+                Room::End
+            } else {
+                Room::Default
+            };
+            match attach(&placed, n - 1, room, rng) {
+                Some(p) => placed.push(p),
+                None => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        for branch in 0..SUB_BRANCHES {
+            if !complete {
+                break;
+            }
+            let length = rng.gen_range(3..=5);
+            // Sub-branches grow from the main branch; one leaves the arena itself, which has two or more exits in
+            // 2012 minimaps (estimate): https://archive.org/details/youtube-Igu8lFDRHg0 t=1980
+            let mut parent = if branch == 0 {
+                0
+            } else {
+                rng.gen_range(1..MAIN_BRANCH)
+            };
+            for n in 1..=length {
+                let room = if n < length {
+                    Room::Default
+                } else if rng.gen_bool(TREASURE_CHANCE) {
+                    Room::Treasure
+                } else {
+                    Room::Objective
+                };
+                match attach(&placed, parent, room, rng) {
+                    Some(p) => {
+                        placed.push(p);
+                        parent = placed.len() - 1;
+                    }
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if complete {
+            return Ok(placed);
+        }
+    }
+    anyhow::bail!("Tomb layout did not fit after 500 attempts")
+}
+
+/// Smooth value noise in [0, 1] on a `cell`-tile lattice.
+fn value_noise(seed: u64, cell: i32) -> impl Fn(i32, i32) -> f32 {
+    let n = (SIZE / cell + 2) as usize;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let lattice: Vec<f32> = (0..n * n).map(|_| rng.r#gen()).collect();
+    move |x, y| {
+        let (fx, fy) = (x as f32 / cell as f32, y as f32 / cell as f32);
+        let (ix, iy) = (fx.floor() as usize, fy.floor() as usize);
+        let smooth = |t: f32| t * t * (3. - 2. * t);
+        let (tx, ty) = (smooth(fx.fract()), smooth(fy.fract()));
+        let at = |i: usize, j: usize| lattice[j * n + i];
+        let top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * tx;
+        let bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * tx;
+        top + (bottom - top) * ty
+    }
+}
+fn index(x: i32, y: i32) -> usize {
+    (y * SIZE + x) as usize
 }
 fn put(map: &mut Map, x: i32, y: i32, kind: u16) -> Result<()> {
     let cell = &mut map.cells[index(x, y)];
@@ -142,77 +330,70 @@ fn put(map: &mut Map, x: i32, y: i32, kind: u16) -> Result<()> {
     Ok(())
 }
 
+/// The four room `<Enemies>` blocks of the Release 7.0 definition, one pick per block; chances below 1 leave a
+/// chance of nothing (estimate: the generator code is not public).
+fn add(
+    packs: &mut Vec<(u16, bool)>,
+    rng: &mut impl Rng,
+    group: &[u16],
+    count: usize,
+    centre: bool,
+) {
+    for _ in 0..count {
+        packs.push((*group.choose(rng).expect("Tomb pack group"), centre));
+    }
+}
+fn room_packs(rng: &mut impl Rng) -> Vec<(u16, bool)> {
+    const GANG: [u16; 3] = [0xd3a, 0xd3b, 0xd3c];
+    const TURRETS: [u16; 3] = [0xd31, 0xd32, 0xd33];
+    const CENTRE_TURRETS: [u16; 3] = [0xd34, 0xd35, 0xd36];
+    const SWARMS: [u16; 3] = [0xd11, 0xd13, 0xd15];
+    const JACKALS: [u16; 3] = [0xd16, 0xd17, 0xd18];
+    let mut packs = Vec::new();
+    let roll = rng.gen_range(0. ..1.);
+    if roll < 0.7 {
+        add(&mut packs, rng, &[SWITCH], 1, true);
+    } else if roll < 0.8 {
+        add(&mut packs, rng, &[0xd1a], 1, false);
+    } else {
+        add(&mut packs, rng, &CENTRE_TURRETS, 1, true);
+    }
+    let roll = rng.gen_range(0. ..1.);
+    if roll < 0.4 {
+        add(&mut packs, rng, &[0xd19], 1, false);
+    } else if roll < 0.6 {
+        let count = rng.gen_range(3..=4);
+        add(&mut packs, rng, &GANG, count, false);
+    } else {
+        add(&mut packs, rng, &TURRETS, 1, false);
+    }
+    let roll = rng.gen_range(0. ..1.);
+    if roll < 0.4 {
+        add(&mut packs, rng, &[0xd1a], 2, false);
+    } else if roll < 0.6 {
+        let count = rng.gen_range(2..=3);
+        add(&mut packs, rng, &GANG, count, false);
+    } else if roll < 0.8 {
+        add(&mut packs, rng, &TURRETS, 1, false);
+    }
+    // Block 4's chances (0.2, 0.4, 1.0) add up to 1.6, so they are normalised (estimate).
+    let roll = rng.gen_range(0. ..1.6);
+    if roll < 0.2 {
+        add(&mut packs, rng, &SWARMS, 3, false);
+    } else if roll < 0.6 {
+        add(&mut packs, rng, &GANG, 4, false);
+    } else {
+        add(&mut packs, rng, &JACKALS, 2, false);
+    }
+    packs
+}
+
 pub fn generate(content: &Content, seed: u64) -> Result<Map> {
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let rooms: Vec<usize> = (0..25).filter(|r| ![7, 11, 13, 17].contains(r)).collect();
-    let mut joined = vec![12];
-    let mut links = Vec::new();
-    while joined.len() < rooms.len() {
-        let frontier: Vec<_> = joined
-            .iter()
-            .flat_map(|a| rooms.iter().map(move |b| (*a, *b)))
-            .filter(|(a, b)| !joined.contains(b) && adjacent(*a, *b))
-            .collect();
-        let &(a, b) = frontier
-            .choose(&mut rng)
-            .context("Tomb room graph disconnected")?;
-        links.push((a, b));
-        joined.push(b);
-    }
-    let degree = |room: usize, links: &[(usize, usize)]| {
-        links
-            .iter()
-            .filter(|(a, b)| *a == room || *b == room)
-            .count()
-    };
-    while rooms
-        .iter()
-        .filter(|r| **r != 12 && degree(**r, &links) == 1)
-        .count()
-        > 5
-    {
-        let choices: Vec<_> = rooms
-            .iter()
-            .filter(|r| **r != 12 && degree(**r, &links) == 1)
-            .flat_map(|a| rooms.iter().map(move |b| (*a, *b)))
-            .filter(|(a, b)| {
-                adjacent(*a, *b) && !links.contains(&(*a, *b)) && !links.contains(&(*b, *a))
-            })
-            .collect();
-        let edge = *choices
-            .choose(&mut rng)
-            .context("Tomb dead end cannot be connected")?;
-        links.push(edge);
-    }
-    let mut events: Vec<_> = rooms
-        .iter()
-        .copied()
-        .filter(|r| *r != 12 && degree(*r, &links) == 1)
-        .collect();
-    let mut other: Vec<_> = rooms
-        .iter()
-        .copied()
-        .filter(|r| *r != 12 && !events.contains(r))
-        .collect();
-    other.shuffle(&mut rng);
-    events.extend(other.into_iter().take(5 - events.len()));
-    events.shuffle(&mut rng);
-    // Prefer the September 2012 guide's guaranteed treasure over later rare-room rules.
-    events.truncate(rng.gen_range(3..=5));
-    let choices: Vec<_> = rooms
-        .iter()
-        .copied()
-        .filter(|r| *r != 12 && !events.contains(r))
-        .collect();
-    let treasure = *choices
-        .choose(&mut rng)
-        .context("Tomb treasure room site missing")?;
-    let treasures = [treasure];
-    events.push(treasure);
-    let footprints = footprint_centers(seed, &events);
+    let placed = layout(&mut rng)?;
     let mut map = Map {
-        width: 164,
-        height: 164,
+        width: SIZE,
+        height: SIZE,
         cells: vec![
             Cell {
                 ground: 0xff,
@@ -221,121 +402,152 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
                 terrain: 0,
                 region: 0
             };
-            164 * 164
+            (SIZE * SIZE) as usize
         ],
-        spawns: vec![(80.5, 81.5)],
+        spawns: vec![],
     };
-    // The original generator was not recovered; do not import unlicensed community maps.
-    for &room in &rooms {
-        let (cx, cy) = footprints[room];
-        let (rx, ry) = if room == 12 {
-            (19, 19)
-        } else if events.contains(&room) {
-            (10, 10)
-        } else {
-            (rng.gen_range(7..=10), rng.gen_range(7..=10))
-        };
-        for y in cy - ry..=cy + ry {
-            for x in cx - rx..=cx + rx {
-                if treasures.contains(&room) {
-                    if (x - cx).pow(2) + (y - cy).pow(2) <= 100 {
-                        map.cells[index(x, y)].ground = 0xe4;
+    for p in &placed {
+        let r = p.rect;
+        let (cx, cy) = r.center();
+        for y in r.y0..=r.y1 {
+            for x in r.x0..=r.x1 {
+                let ground = match p.room {
+                    Room::Treasure => {
+                        if 4 * ((x - cx).pow(2) + (y - cy).pow(2))
+                            > (2 * TREASURE_RADIUS + 1).pow(2)
+                        {
+                            continue;
+                        }
+                        GOLD
                     }
+                    Room::Objective => MISSING_TILE,
+                    _ => SANDSTONE,
+                };
+                map.cells[index(x, y)].ground = ground;
+            }
+        }
+    }
+    for p in &placed {
+        let Some(h) = p.hall else { continue };
+        for y in h.y0..=h.y1 {
+            for x in h.x0..=h.x1 {
+                map.cells[index(x, y)].ground = SANDSTONE;
+            }
+        }
+        if p.room == Room::Treasure {
+            // Carry the hall on to the circle's rim.
+            let (cx, cy) = p.rect.center();
+            let horizontal = h.y1 == h.y0 + 1;
+            for lane in 0..2 {
+                let (mut x, mut y) = if horizontal {
+                    (if h.x1 < cx { h.x1 + 1 } else { h.x0 - 1 }, h.y0 + lane)
                 } else {
-                    map.cells[index(x, y)].ground = if rng.gen_bool(0.15) { 0xe2 } else { 0xe0 };
+                    (h.x0 + lane, if h.y1 < cy { h.y1 + 1 } else { h.y0 - 1 })
+                };
+                while map.cells[index(x, y)].ground == 0xff {
+                    map.cells[index(x, y)].ground = SANDSTONE;
+                    if horizontal {
+                        x += (cx - x).signum();
+                    } else {
+                        y += (cy - y).signum();
+                    }
                 }
             }
         }
     }
-    for &(a, b) in &links {
-        let (mut x, mut y) = center(a);
-        let (tx, ty) = center(b);
-        let horizontal = rng.gen_bool(0.5);
-        while (x, y) != (tx, ty) {
-            for dy in -1..=0 {
-                for dx in -1..=0 {
-                    map.cells[index(x + dx, y + dy)].ground = 0xe0;
-                }
+    // perlinMod Missing Tile contour bands and perlinProb Sand Covered / Cracked Sandstone on Sandstone, then cgNoise
+    // Quicksand patches on any floor. The reference noise functions are not public; scales are fitted to the curved,
+    // branching streaks of 2012 minimaps (estimate): https://archive.org/details/youtube-Igu8lFDRHg0 t=1980
+    let bands = (
+        value_noise(seed ^ 0x6261_6e64, 23),
+        value_noise(seed ^ 0x7374_7265, 9),
+    );
+    let sand = value_noise(seed ^ 0x7361_6e64, 11);
+    let sinking = value_noise(seed ^ 0x7175_6963, 7);
+    let arena = placed[0].rect;
+    let (ax, ay) = arena.center();
+    // Quicksand takes the highest-noise eighth of the floor (estimate), so its share does not swing with the seed.
+    let mut levels: Vec<f32> = (0..SIZE * SIZE)
+        .filter(|&i| map.cells[i as usize].ground != 0xff)
+        .map(|i| sinking(i % SIZE, i / SIZE))
+        .collect();
+    levels.sort_by(f32::total_cmp);
+    let sinks = levels[levels.len() * 7 / 8];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let cell = &mut map.cells[index(x, y)];
+            if cell.ground == 0xff {
+                continue;
             }
-            if x != tx && (horizontal || y == ty) {
-                x += (tx - x).signum();
-            } else {
-                y += (ty - y).signum();
+            if cell.ground == SANDSTONE {
+                let level = 0.65 * bands.0(x, y) + 0.35 * bands.1(x, y);
+                let noise = sand(x, y);
+                cell.ground = if ((level * 36.).floor() as i32).rem_euclid(9) == 0 {
+                    MISSING_TILE
+                } else if rng.gen_bool(f64::from(0.05 * noise)) {
+                    CRACKED
+                } else if rng.gen_bool(f64::from(0.01 * noise)) {
+                    SAND_COVERED
+                } else {
+                    SANDSTONE
+                };
+            }
+            // The spawn and its portal stay firm.
+            if sinking(x, y) > sinks && (x - ax).abs().max((y - ay - 1).abs()) > 2 {
+                cell.ground = QUICKSAND;
             }
         }
     }
-    for &room in &rooms {
-        let (cx, cy) = footprints[room];
-        if room == 12 {
-            // Sandy tracks match selected Missing Tile, not a sinking moat: https://www.youtube.com/watch?v=Igu8lFDRHg0&t=20s (123.4.4 footage; this footprint remains reconstructed).
-            for y in cy - 18..=cy + 18 {
-                for x in cx - 18..=cx + 18 {
-                    let (dx, dy) = ((x - cx).abs(), (y - cy).abs());
-                    if (64..=169).contains(&(dx * dx + dy * dy)) {
-                        map.cells[index(x, y)].ground = MISSING_TILE;
-                    }
-                }
-            }
-            for (dx, dy) in [(-15, -13), (15, -13), (-15, 13), (15, 13)] {
-                for y in cy + dy - 1..=cy + dy + 1 {
-                    for x in cx + dx - 1..=cx + dx + 1 {
-                        if x != cx + dx || y != cy + dy {
-                            map.cells[index(x, y)].object = Some(WALL);
-                        }
-                        map.cells[index(x, y)].ground = 0xff;
-                    }
-                }
-            }
-            for (dx, dy) in [(-7, -7), (7, -7), (-7, 7), (7, 7)] {
-                put(&mut map, cx + dx, cy + dy, WALL)?;
-            }
-            put(&mut map, cx, cy, ANCHOR)?;
-            put(&mut map, cx, cy + 1, EXIT)?;
-            for (dx, dy, kind) in [
-                (-3, -2, STATUES[0]),
-                (-2, 4, STATUES[1]),
-                (4, 0, STATUES[2]),
-            ] {
-                put(&mut map, cx + dx, cy + dy, kind)?;
-            }
-            map.cells[index(cx, cy + 1)].region = 1;
-            continue;
-        }
-        if !treasures.contains(&room) {
-            // Keep the draw for ordinary rooms to prevent later actor/population drift.
-            let bend = rng.gen_range(0..7);
-            if events.contains(&room) || room % 7 == 0 {
-                for y in cy - 6..=cy + 6 {
-                    for x in cx - 6..=cx + 6 {
-                        if (x - cx + 2 * (y - cy) + bend).rem_euclid(13) < 3 {
-                            map.cells[index(x, y)].ground = MISSING_TILE;
-                        }
-                    }
-                }
+    let (cx, cy) = arena.center();
+    // A lighter square ring through four hollow pillars at (±13, ±13), not a circular moat:
+    // https://archive.org/details/youtube-Igu8lFDRHg0 t=1244 (2012-08-29, minimap at zoom 2).
+    for y in cy - ARENA..=cy + ARENA {
+        for x in cx - ARENA..=cx + ARENA {
+            if (12..=14).contains(&(x - cx).abs().max((y - cy).abs()))
+                && map.cells[index(x, y)].ground != QUICKSAND
+            {
+                map.cells[index(x, y)].ground = SAND_COVERED;
             }
         }
-        if events.contains(&room) {
-            let treasure = treasures.contains(&room);
-            if !treasure {
-                for y in cy - 9..=cy + 9 {
-                    for x in cx - 9..=cx + 9 {
-                        map.cells[index(x, y)].ground = MISSING_TILE;
-                    }
+    }
+    for (dx, dy) in [(-13, -13), (13, -13), (-13, 13), (13, 13)] {
+        for y in cy + dy - 1..=cy + dy + 1 {
+            for x in cx + dx - 1..=cx + dx + 1 {
+                if x != cx + dx || y != cy + dy {
+                    map.cells[index(x, y)].object = Some(WALL);
                 }
+                map.cells[index(x, y)].ground = 0xff;
             }
-            put(
-                &mut map,
-                cx,
-                cy,
-                if treasure { TREASURE } else { SARCOPHAGUS },
-            )?;
-            if !treasure {
-                // Preserve later room generation when removing the variable sentry count.
-                let _ = rng.gen_range(8..=12);
-                let count = 8;
-                for n in 0..count {
-                    let angle = n as f32 * TAU / count as f32;
-                    let radius = if n % 2 == 0 { 3. } else { 5. };
+        }
+    }
+    for (dx, dy) in [(-7, -7), (7, -7), (-7, 7), (7, 7)] {
+        put(&mut map, cx + dx, cy + dy, WALL)?;
+    }
+    put(&mut map, cx, cy, ANCHOR)?;
+    put(&mut map, cx, cy + 1, EXIT)?;
+    for (dx, dy, kind) in [
+        (-3, -2, STATUES[0]),
+        (-2, 4, STATUES[1]),
+        (4, 0, STATUES[2]),
+    ] {
+        put(&mut map, cx + dx, cy + dy, kind)?;
+    }
+    map.cells[index(cx, cy + 1)].region = 1;
+    map.spawns = vec![(cx as f32 + 0.5, cy as f32 + 1.5)];
+    let mut treasures = 0;
+    for p in &placed[1..] {
+        let (cx, cy) = p.rect.center();
+        match p.room {
+            Room::Treasure => {
+                treasures += 1;
+                put(&mut map, cx, cy, TREASURE)?;
+            }
+            Room::Objective | Room::End => {
+                put(&mut map, cx, cy, SARCOPHAGUS)?;
+                // The sarcophagus tosses four Priests 6 tiles out on the axes and four Priestesses 7.5 out on the diagonals.
+                for n in 0..8 {
+                    let angle = n as f32 * TAU / 8.;
+                    let radius = if n % 2 == 0 { 6. } else { 7.5 };
                     put(
                         &mut map,
                         cx + (radius * angle.cos()).round() as i32,
@@ -344,55 +556,43 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
                     )?;
                 }
             }
-            continue;
-        }
-        let family = room % 7;
-        if family == 0 {
-            put(&mut map, cx, cy, SWITCH)?;
-            for (dx, dy) in [
-                (-4, -4),
-                (0, -5),
-                (4, -4),
-                (5, 0),
-                (4, 4),
-                (0, 5),
-                (-4, 4),
-                (-5, 0),
-            ] {
-                put(&mut map, cx + dx, cy + dy, TRAP)?;
-            }
-        } else {
-            let pack: &[u16] = match family {
-                1 => &[0xd11, 0xd13, 0xd15],
-                2 => &[0xd19, 0xd19],
-                3 => &[0xd3a, 0xd3b, 0xd3c],
-                4 => &[0xd1a, 0xd1a, 0xd1b],
-                5 => &[0xd31, 0xd32, 0xd33],
-                _ => &[0xd34, 0xd35, 0xd36],
-            };
-            for (n, kind) in pack.iter().enumerate() {
-                put(&mut map, cx - 3 + n as i32 * 3, cy, *kind)?;
-            }
-        }
-    }
-    for &(a, b) in &links {
-        let (ax, ay) = center(a);
-        let (bx, by) = center(b);
-        if ax == bx || ay == by {
-            let (x, y) = ((ax + bx) / 2, (ay + by) / 2);
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let c = &mut map.cells[index(x + dx, y + dy)];
-                    if c.ground != 0xff && c.object.is_none() {
-                        c.ground = QUICKSAND;
+            Room::Default => {
+                let r = p.rect;
+                for (kind, centre) in room_packs(&mut rng) {
+                    let spot = if centre {
+                        Some((cx, cy))
+                    } else {
+                        (0..60)
+                            .map(|_| {
+                                (
+                                    rng.gen_range(r.x0 + 2..=r.x1 - 2),
+                                    rng.gen_range(r.y0 + 2..=r.y1 - 2),
+                                )
+                            })
+                            .find(|&(x, y)| {
+                                (x - cx).abs().max((y - cy).abs()) > 2
+                                    && (-2..=2).all(|dy| {
+                                        (-2..=2).all(|dx| {
+                                            map.cells[index(x + dx, y + dy)].object.is_none()
+                                        })
+                                    })
+                            })
+                    };
+                    if let Some((x, y)) = spot
+                        && map.cells[index(x, y)].object.is_none()
+                    {
+                        if kind == SWITCH {
+                            map.cells[index(x, y)].ground = SANDSTONE;
+                        }
+                        put(&mut map, x, y, kind)?;
                     }
                 }
             }
+            Room::Start => {}
         }
     }
-    apply_floor_pattern(&mut map, &rooms, &events, (seed % 7) as i32);
-    for y in 1..163 {
-        for x in 1..163 {
+    for y in 1..SIZE - 1 {
+        for x in 1..SIZE - 1 {
             if map.cells[index(x, y)].ground == 0xff
                 && map.cells[index(x, y)].object.is_none()
                 && [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
@@ -431,14 +631,172 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
     }
     tracing::info!(
         seed,
-        rooms = rooms.len(),
-        treasures = treasures.len(),
+        rooms = placed.len(),
+        treasures,
         sarcophagi = map
             .cells
             .iter()
             .filter(|c| c.object == Some(SARCOPHAGUS))
             .count(),
-        "generated reconstructed Tomb layout"
+        "generated Tomb layout"
     );
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    fn walkable(content: &Content, c: &Cell) -> bool {
+        content.grounds[&c.ground] > 0.
+            && c.object
+                .is_none_or(|k| !content.objects[&k].blocks || content.objects[&k].enemy)
+    }
+
+    #[test]
+    fn layouts_follow_the_reference_branch_definition() {
+        let mut treasures = 0;
+        let mut sarcophagi = 0;
+        for seed in 0..200 {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            let placed = layout(&mut rng).unwrap();
+            assert_eq!(placed[0].room, Room::Start);
+            let main: Vec<_> = placed[1..=MAIN_BRANCH].iter().collect();
+            assert!(
+                main[..MAIN_BRANCH - 1]
+                    .iter()
+                    .all(|p| p.room == Room::Default)
+            );
+            assert_eq!(main[MAIN_BRANCH - 1].room, Room::End);
+            assert!((MAIN_BRANCH + 1 + 4 * 3..=MAIN_BRANCH + 1 + 4 * 5).contains(&placed.len()));
+            let ends: Vec<_> = placed
+                .iter()
+                .filter(|p| matches!(p.room, Room::Objective | Room::Treasure | Room::End))
+                .collect();
+            assert_eq!(ends.len(), 5, "five event rooms per Tomb");
+            treasures += ends.iter().filter(|p| p.room == Room::Treasure).count();
+            sarcophagi += ends.iter().filter(|p| p.room != Room::Treasure).count();
+            for p in &placed[1..] {
+                let (w, h) = (p.rect.x1 - p.rect.x0 + 1, p.rect.y1 - p.rect.y0 + 1);
+                let range = match p.room {
+                    Room::Default => 20..=28,
+                    Room::Objective => 24..=28,
+                    Room::End => 28..=32,
+                    _ => 25..=25,
+                };
+                assert!(range.contains(&w) && range.contains(&h), "{p:?}");
+                let hall = p.hall.unwrap();
+                let (hw, hh) = (hall.x1 - hall.x0 + 1, hall.y1 - hall.y0 + 1);
+                assert!((hw, hh) == (HALL, 2) || (hw, hh) == (2, HALL), "{hall:?}");
+            }
+        }
+        // 4 sub-branch ends at 15 %: 120 expected treasure rooms in 200 Tombs.
+        assert!((80..=165).contains(&treasures), "{treasures}");
+        assert_eq!(sarcophagi + treasures, 1000);
+    }
+
+    #[test]
+    fn every_generated_room_is_reachable_from_the_arena() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        for seed in [0, 7, 12, 99] {
+            let map = generate(&content, seed).unwrap();
+            let (sx, sy) = map.spawns[0];
+            let mut seen = vec![false; map.cells.len()];
+            let mut queue = VecDeque::from([(sy as i32 * map.width + sx as i32) as usize]);
+            while let Some(i) = queue.pop_front() {
+                if !seen[i] && walkable(&content, &map.cells[i]) {
+                    seen[i] = true;
+                    let w = map.width as usize;
+                    queue.extend([i - 1, i + 1, i - w, i + w]);
+                }
+            }
+            for (i, c) in map.cells.iter().enumerate() {
+                if matches!(c.object, Some(SARCOPHAGUS | TREASURE | SWITCH)) {
+                    let w = map.width as usize;
+                    assert!(
+                        [i - 1, i + 1, i - w, i + w].iter().any(|n| seen[*n]),
+                        "seed {seed}: {:?} at {} cut off",
+                        c.object,
+                        i
+                    );
+                }
+            }
+            let objectives = map
+                .cells
+                .iter()
+                .filter(|c| c.object == Some(SARCOPHAGUS))
+                .count();
+            let treasure = map
+                .cells
+                .iter()
+                .filter(|c| c.object == Some(TREASURE))
+                .count();
+            assert_eq!(objectives + treasure, 5);
+            assert!(objectives >= 1);
+            // Quicksand patches cover roughly a tenth of the floor (estimate fitted to 2012 minimaps).
+            let floor = map.cells.iter().filter(|c| c.ground != 0xff).count();
+            let sinking = map.cells.iter().filter(|c| c.ground == QUICKSAND).count();
+            let share = sinking as f32 / floor as f32;
+            assert!(
+                (0.07..0.17).contains(&share),
+                "seed {seed}: quicksand {share}"
+            );
+        }
+    }
+
+    /// `TOMB_DUMP=dir [TOMB_SEEDS=a,b] cargo test --release dump_layouts -- --ignored` writes each seed's text map and
+    /// object list for review.
+    #[test]
+    #[ignore]
+    fn dump_layouts() {
+        let Ok(dir) = std::env::var("TOMB_DUMP") else {
+            return;
+        };
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        let seeds: Vec<u64> = std::env::var("TOMB_SEEDS").map_or_else(
+            |_| (0..8).collect(),
+            |list| list.split(',').map(|s| s.parse().unwrap()).collect(),
+        );
+        for seed in seeds {
+            let map = generate(&content, seed).unwrap();
+            let objects: String = map
+                .cells
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.object.filter(|k| *k != WALL).map(|k| (i as i32, k)))
+                .map(|(i, k)| {
+                    format!(
+                        "{k:#x} {} {}
+",
+                        i % map.width,
+                        i / map.width
+                    )
+                })
+                .collect();
+            std::fs::write(format!("{dir}/tomb-{seed}-objects.txt"), objects).unwrap();
+            let mut out = String::new();
+            for y in 0..map.height {
+                for x in 0..map.width {
+                    let c = &map.cells[(y * map.width + x) as usize];
+                    out.push(match (c.object, c.ground) {
+                        (Some(WALL), _) => '#',
+                        (Some(SARCOPHAGUS), _) => 'S',
+                        (Some(TREASURE), _) => 'T',
+                        (Some(ANCHOR), _) => 'A',
+                        (Some(SWITCH), _) => 'w',
+                        (Some(0xd2a | 0xd2b), _) => 'p',
+                        (Some(_), _) => 'e',
+                        (None, 0xff) => ' ',
+                        (None, QUICKSAND) => 'q',
+                        (None, MISSING_TILE) => 'm',
+                        (None, GOLD) => 'g',
+                        (None, _) => '.',
+                    });
+                }
+                out.push('\n');
+            }
+            std::fs::write(format!("{dir}/tomb-{seed}.txt"), out).unwrap();
+        }
+    }
 }

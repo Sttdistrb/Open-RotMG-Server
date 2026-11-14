@@ -113,7 +113,7 @@ pub(crate) fn period_surface(kind: u16) -> bool {
             | 0x64f | 0x650 | 0x65f..=0x661 | 0x669..=0x66b | 0x6c6 | 0x900..=0x902 | 0x91d | 0x91e
     )
 }
-// Unique rates follow Release 7.0 server data (https://www.realmeye.com/forum/t/guide-to-loot-and-drop-rates/60740), with the Open RotMG Discord's 2026-11-07 tenfold corrections for the dungeon and Tomb uniques; per-item damage thresholds are not modelled.
+// Unique rates follow Release 7.0 server data (https://www.realmeye.com/forum/t/guide-to-loot-and-drop-rates/60740), with the Open RotMG Discord's 2026-11-07 tenfold corrections for the dungeon and Tomb uniques; per-item damage thresholds are modelled only where `item_qualified` lists them.
 fn table(kind: u16) -> &'static [(f64, Pick)] {
     use Pick::{Item, Tier};
     match kind {
@@ -240,26 +240,32 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.007, Item(crate::endgame::INCANTATION)),
             (1., Item(0xae9)),
         ],
+        // Sarcophagi, worshippers, jars and the treasure sarcophagus roll the Release 7.0 server XML's soulbound lines
+        // (data/reference/release-7.0/xml/dungeons/tombOfTheAncients.xml). The treasure's near-certain Paramount ring
+        // matches the September 2012 "2 stat pots and a para ring per person": https://geegamers.blogspot.com/2012/09/tomb-of-ancients-rotmg-guide-english.html
         crate::dungeon::tomb::SARCOPHAGUS => &[
-            (0.15, Item(0xa22)),
-            (0.15, Item(0xa23)),
-            (0.15, Item(0xb0e)),
-            (0.15, Item(0xb0d)),
+            (0.075, Item(0xb0f)),
             (0.15, Item(0xb0c)),
+            (0.22, Item(0xb0d)),
+            (0.25, Item(0xb0e)),
         ],
         crate::dungeon::tomb::TREASURE => &[
-            (0.3, Item(0xa1f)),
-            (0.3, Item(0xa21)),
-            (0.3, Item(0xa20)),
-            (0.08, Tier(9, ARMOR)),
-            (0.08, Tier(9, WEAPONS)),
-            (0.06, Tier(10, ARMOR)),
-            (0.06, Tier(10, WEAPONS)),
-            (0.08, Tier(4, RINGS)),
+            (0.25, Tier(9, WEAPONS)),
+            (0.25, Tier(10, ARMOR)),
+            (0.35, Item(0xa20)),
+            (0.35, Item(0xa1f)),
+            (0.35, Item(0xa21)),
+            (0.99, Tier(4, RINGS)),
         ],
-        0xd2a | 0xd2b => &[(0.2, Item(0xa22)), (0.2, Item(0xa23))],
-        0xd2d..=0xd30 => &[(0.3, Item(0xa22)), (0.3, Item(0xa23))],
-        0xd10..=0xd1b | 0xd3a..=0xd3c => &[(0.01, Item(0xa22))],
+        // One 20 % roll for a tier-1 potion, split evenly between Health and Magic.
+        0xd2a | 0xd2b => &[(0.1, Item(0xa22)), (1. / 9., Item(0xa23))],
+        // Every jar holds one tier-1 potion.
+        0xd2d..=0xd30 => &[(0.5, Item(0xa22)), (1., Item(0xa23))],
+        // Swarm Masters, the Jackal Lord and the Bloated Mummy (unless it explodes): Magic .1 and Health .05.
+        0xd11 | 0xd13 | 0xd15 | 0xd19 | 0xd1a => &[(0.1, Item(0xa23)), (0.05, Item(0xa22))],
+        // The Tomb Gang's one 50 % tier-1 potion, split evenly between Health and Magic.
+        0xd3a..=0xd3c => &[(0.25, Item(0xa22)), (1. / 3., Item(0xa23))],
+        // Swarm minions, jackals and Scarabs drop nothing.
         kind if crate::dungeon::tomb::contains(kind) => &[],
         0x6c4 => &[
             (0.10, Tier(2, WEAPONS)),
@@ -351,8 +357,14 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.1, Item(0xa4c)),
             (0.00208, Item(0xc08)),
         ],
+        // Grand Sphinx SoulboundLoot lines (data/reference/release-7.0/xml/encounters.xml); their damage thresholds are in
+        // `item_qualified`.
+        crate::dungeon::tomb::SPHINX => &[
+            (0.12, Item(0xa34)),
+            (0.2, Item(0xa35)),
+            (0.002, Item(0xc08)),
+        ],
         // BehaviorDb.Sphinx.cs / Oasis.cs, realm-src@1855c017 (GPL-3.0; data/REALM-SRC-LICENSE), NR-Core and Skilly.
-        0xd54 => &[(0.1, Item(0xa34)), (0.1, Item(0xa35)), (0.002, Item(0xc08))],
         0xd62 => &[(0.1, Item(0xa22)), (0.1, Item(0xa23))],
         0x679 | 0x67c => &[(0.05, Item(0xa23))],
         0x67a | 0x67b => &[(0.05, Item(0xa22))],
@@ -1195,7 +1207,12 @@ fn independent(kind: u16) -> bool {
     period_dungeon(kind)
         || period_surface(kind)
         || crate::encounter::tutorial::ROSTER.contains(&kind)
-        || kind == crate::dungeon::tomb::TREASURE
+        || matches!(
+            kind,
+            crate::dungeon::tomb::TREASURE | crate::dungeon::tomb::SARCOPHAGUS
+        )
+        // Two separate Tomb minion potion lines.
+        || matches!(kind, 0xd11 | 0xd13 | 0xd15 | 0xd19 | 0xd1a)
         || lab_minion(kind)
         || crate::quest::final_root(kind)
         || matches!(kind, crate::dungeon::trench::HERMIT | 0xd50 | 0xd52 | 0xd53)
@@ -1234,7 +1251,20 @@ pub(crate) fn potion_damage(kind: u16) -> Option<i32> {
         _ => None,
     }
 }
+/// The Grand Sphinx's SoulboundLoot `threshold`s, in thousandths of its max HP dealt by the player: Vitality .02,
+/// Wisdom .15 and Helm of the Juggernaut .075 (data/reference/release-7.0/xml/encounters.xml).
+pub(crate) fn sphinx_threshold_permille(item: u16) -> i64 {
+    match item {
+        0xa34 => 20,
+        0xa35 => 150,
+        0xc08 => 75,
+        _ => 0,
+    }
+}
 pub(crate) fn item_qualified(kind: u16, item: u16, damage: i32, max_hp: i32) -> bool {
+    if kind == crate::dungeon::tomb::SPHINX {
+        return i64::from(damage) * 1000 >= i64::from(max_hp) * sphinx_threshold_permille(item);
+    }
     // Kithio LootDefs.Threshold uses >=, not the generic world's strict > gate.
     kind != 0xd90 || item != 0xc02 || i64::from(damage) * 100 >= i64::from(max_hp) * 15
 }
@@ -1368,7 +1398,19 @@ pub fn private(kind: u16) -> bool {
     crate::dungeon::tomb::BOSSES.contains(&kind)
         || matches!(
             kind,
-            crate::dungeon::tomb::TREASURE | crate::dungeon::tomb::SARCOPHAGUS
+            crate::dungeon::tomb::TREASURE
+                | crate::dungeon::tomb::SARCOPHAGUS
+                // Worshippers and Canopic Jars only have soulbound potion lines in the Release 7.0 server XML.
+                | 0xd2a
+                | 0xd2b
+                | 0xd2d..=0xd30
+                // So do the Swarm Masters, the Jackal Lord, the Bloated Mummy and the Tomb Gang.
+                | 0xd11
+                | 0xd13
+                | 0xd15
+                | 0xd19
+                | 0xd1a
+                | 0xd3a..=0xd3c
         )
         || crate::quest::final_root(kind)
         || kind == crate::dungeon::davy::BOSS
@@ -1393,15 +1435,15 @@ pub(crate) fn damage_threshold(content: &Content, kind: u16) -> i32 {
         100
     } else if crate::loot::potion_damage(kind).is_some() {
         0
-    } else if matches!(kind, 0xd56 | 0xd59) {
+    } else if matches!(kind, 0xd56 | 0xd59 | crate::dungeon::tomb::TREASURE) {
+        // The treasure sarcophagus's lines carry threshold="0.05" in the Release 7.0 server XML.
         content.objects[&kind].hp / 20
-    } else if matches!(
-        kind,
-        0xd50 | 0xe37 | 0xd5a | 0xd60 | crate::dungeon::tomb::SPHINX | 0x1705
-    ) || matches!(
-        kind,
-        crate::dungeon::tomb::TREASURE | crate::dungeon::tomb::SARCOPHAGUS
-    ) {
+    } else if kind == crate::dungeon::tomb::SPHINX {
+        // Its lowest line threshold (Vitality); `item_qualified` gates the others.
+        content.objects[&kind].hp * 2 / 100
+    } else if matches!(kind, 0xd50 | 0xe37 | 0xd5a | 0xd60 | 0x1705)
+        || kind == crate::dungeon::tomb::SARCOPHAGUS
+    {
         content.objects[&kind].hp / 100
     } else if kind == crate::dungeon::manor::BOSS {
         100

@@ -1,11 +1,15 @@
 // GPL-3.0 reference; data/REALM-SRC-LICENSE: realm-src@1855c017eab870d13f0b61b1cf0b9e66a01922ff
-// wServer/logic/db/BehaviorDb.{SkullShrine,CubeGod,Pentaract,Sphinx}.cs; NR-Core and Skilly. Ownership replaces nearest-object damage transfer.
+// wServer/logic/db/BehaviorDb.{SkullShrine,CubeGod,Pentaract}.cs; NR-Core and Skilly. Ownership replaces nearest-object damage transfer.
+// The Grand Sphinx and its Horrid Reapers follow the Release 7.0 server XML (data/reference/release-7.0/xml/encounters.xml).
 use super::*;
 use crate::{
     condition,
-    encounter::{Anchor, Motion},
+    encounter::{Anchor, Motion, landmarks::sphinx, tomb::xml_speed},
     quest,
 };
+
+const SPHINX_WARNING_LINE: &str = "You hide like cowards... but you can't hide from this!";
+const REAPER_ORDER_LINE: &str = "OOaoaoAaAoaAAOOAoaaoooaa!!!";
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(super) struct Orbit {
@@ -45,119 +49,175 @@ fn mandatory_initial_summons(kind: u16) -> usize {
 }
 
 impl World {
-    pub(super) fn sphinx_mechanics(&mut self, id: i32, target: Option<Pos>) -> Result<()> {
-        let e = &self.entities[&id];
-        if e.stage.is_none() {
-            if e.kind == 0xd54 {
-                self.landmark_birth(id, 0xd55, 4, 4, 4.)?;
-                // The named-birth API can refuse at its encounter cap without returning an error.
-                ensure!(
-                    self.landmark_members(id, 0xd55).len() == 4,
-                    "Sphinx requires four owned Reapers before phase entry"
-                );
-            }
-            self.landmark_enter(id, 0);
-            if self.entities[&id].kind == 0xd55 {
-                self.entities.get_mut(&id).unwrap().next_aux =
-                    self.now + self.rng.gen_range(1..=40) * 50;
-            }
+    /// A `Say` from the speaker itself, as an NPC chat bubble.
+    fn sphinx_line(&self, id: i32, text: &str) {
+        let kind = self.entities[&id].kind;
+        tracing::info!(entity = id, kind, %text, "Sphinx encounter line");
+        let packet = chat::text_packet(
+            &format!("#{}", self.content.objects[&kind].name),
+            id,
+            10,
+            text,
+        );
+        for p in self.players.values().filter(|p| p.known.contains(&id)) {
+            send(p, packet.id, packet.body.clone());
+        }
+    }
+    pub(super) fn sphinx_mechanics(&mut self, id: i32, _target: Option<Pos>) -> Result<()> {
+        if self.entities[&id].kind == 0xd55 {
+            return self.reaper_mechanics(id);
+        }
+        if self.entities[&id].stage.is_none() {
+            // MakeMinions: four Reapers at spawn, never replaced (cooldown 1e8 s).
+            self.landmark_birth(id, 0xd55, 4, 4, 4.)?;
+            // The named-birth API can refuse at its encounter cap without returning an error.
+            ensure!(
+                self.landmark_members(id, 0xd55).len() == 4,
+                "Sphinx requires four owned Reapers before phase entry"
+            );
+            self.landmark_enter(id, sphinx::START);
         }
         let e = &self.entities[&id];
         let stage = e.stage.context("Sphinx phase missing")?;
         let age = self.now - e.activated.context("Sphinx phase clock missing")?;
-        if e.kind == 0xd55 {
-            let orphan = self.landmark_members(id, 0xd54).is_empty();
-            let next = if orphan && stage != 3 {
-                Some(3)
+        let pos = e.pos;
+        let next = if stage == sphinx::START {
+            self.players
+                .values()
+                .any(|p| p.active() && !p.paused && p.pos.distance(pos) < 11.)
+                .then_some(sphinx::WARNING0)
+        } else {
+            let (duration, after) = sphinx::timeline(stage).context("invalid Sphinx phase")?;
+            if age >= duration {
+                Some(after)
+            } else if stage == sphinx::BURN && e.hp * 5 < self.content.objects[&e.kind].hp {
+                Some(sphinx::NO_MORE_REAPER)
             } else {
-                match stage {
-                    0 if self.now >= e.next_aux => Some(1),
-                    1 if target.is_some_and(|p| p.distance(e.pos) < 2.) => Some(2),
-                    1 | 2 if self.now >= e.next_aux => Some(0),
-                    0..=3 => None,
-                    _ => bail!("invalid Reaper phase"),
-                }
-            };
-            if let Some(next) = next {
-                self.landmark_enter(id, next);
-                let duration = if next == 0 {
-                    self.rng.gen_range(1..=40) * 50
-                } else {
-                    self.rng.gen_range(1..=100) * 50
-                };
-                self.entities.get_mut(&id).unwrap().next_aux = self.now + duration;
-                if next == 3 {
-                    self.landmark_fade(id, 1000);
-                }
+                None
             }
-            self.landmark_shield(id, true);
-            return Ok(());
-        }
-        let next = match stage {
-            0 if age >= 500 => Some(1),
-            1 if age >= 6000 => Some(2),
-            2 if age >= 2000 => Some(3),
-            3 if age >= 6200 => Some(4),
-            4 if age >= 2000 => Some(5),
-            5 if age >= 6000 => Some(6),
-            6 if e.hp < self.content.objects[&0xd54].hp * 15 / 100 => Some(7),
-            6 if age >= 2000 => Some(1),
-            7 if age >= 1900 => Some(1),
-            0..=7 => None,
-            _ => bail!("invalid Sphinx phase"),
         };
         if let Some(next) = next {
             self.landmark_enter(id, next);
-            if matches!(next, 2 | 4 | 6) {
-                self.flash_inland(id, 0xff00ff0c, 0.25, 8.);
-            }
-            if next == 5 {
-                let e = self.entities.get_mut(&id).unwrap();
-                e.script
-                    .get_or_insert_with(landmark_ai::Script::default)
-                    .choice = 0;
-                e.next_aux = self.now + 1000;
-            }
-            if next == 7 {
-                for child in self.landmark_members(id, 0xd55) {
-                    self.landmark_enter(child, 3);
-                    self.landmark_fade(child, 1000);
+            // ShowEffect Flash 00FF00 every 0.2 s: 10 repeats in Warning0, 15 in the other shielded states.
+            match next {
+                sphinx::WARNING0 => self.flash_inland(id, 0xff00ff00, 0.2, 10.),
+                sphinx::WARNING | sphinx::WARNING2 | sphinx::NO_MORE_REAPER => {
+                    self.flash_inland(id, 0xff00ff00, 0.2, 15.)
                 }
+                _ => {}
             }
+            if next == sphinx::WARNING {
+                self.sphinx_line(id, SPHINX_WARNING_LINE);
+            }
+        }
+        if self.entities[&id].stage == Some(sphinx::NO_MORE_REAPER) {
+            // The Order reaches each FollowOrders Reaper within 15 tiles: Decay after 1 s and Say with chance 0.6.
+            let ordered: Vec<_> = self
+                .landmark_members(id, 0xd55)
+                .into_iter()
+                .filter(|reaper| {
+                    let reaper = &self.entities[reaper];
+                    reaper.expires.is_none() && reaper.pos.distance(pos) < 15.
+                })
+                .collect();
+            for reaper in ordered {
+                if self.rng.gen_bool(0.6) {
+                    self.sphinx_line(reaper, REAPER_ORDER_LINE);
+                }
+                self.landmark_fade(reaper, 1000);
+            }
+        }
+        let stage = self.entities[&id].stage.unwrap();
+        self.landmark_shield(id, sphinx::invulnerable(stage));
+        Ok(())
+    }
+    fn reaper_mechanics(&mut self, id: i32) -> Result<()> {
+        if self.entities[&id].stage.is_none() {
+            self.landmark_enter(id, sphinx::REAPER_BREAK);
         }
         let e = &self.entities[&id];
-        let stage = e.stage.unwrap();
-        if stage == 5 && self.now >= e.next_aux {
-            let choice = u8::from(self.rng.gen_bool(0.5));
-            let e = self.entities.get_mut(&id).unwrap();
-            e.script.as_mut().context("Sphinx script missing")?.choice = choice;
-            e.next_aux = self.now + 1000;
+        let stage = e.stage.context("Reaper phase missing")?;
+        let age = self.now - e.activated.context("Reaper phase clock missing")?;
+        let leader = self
+            .landmark_members(id, 0xd54)
+            .first()
+            .map(|root| self.entities[root].pos);
+        let next = match sphinx::reaper_timeline(stage) {
+            // noneExist Grand Sphinx is only tested in splash_damage.
+            _ if stage == sphinx::REAPER_SPLASH && leader.is_none() => Some(sphinx::REAPER_DIE),
+            Some((duration, after)) if age >= duration => Some(after),
+            Some(_) => None,
+            None if stage == sphinx::REAPER_DIE => None,
+            None => bail!("invalid Reaper phase"),
+        };
+        if let Some(next) = next {
+            self.landmark_enter(id, next);
+            if next == sphinx::REAPER_DIE {
+                self.landmark_fade(id, 0);
+            }
         }
-        self.landmark_shield(id, matches!(stage, 0 | 2 | 4 | 6 | 7));
+        // Protect (acquireRange 18, protectionRange 10, reprotectRange 2) runs in every state but splash_damage; entering
+        // a state clears it.
+        let e = &self.entities[&id];
+        let stage = e.stage.unwrap();
+        let reprotecting = next.is_none() && e.script.as_ref().is_some_and(|s| s.reprotecting);
+        let reprotecting = match leader {
+            Some(leader) if !matches!(stage, sphinx::REAPER_SPLASH | sphinx::REAPER_DIE) => {
+                let distance = e.pos.distance(leader);
+                if reprotecting {
+                    distance >= 2.
+                } else {
+                    distance > 10. && distance < 18.
+                }
+            }
+            _ => false,
+        };
+        self.entities
+            .get_mut(&id)
+            .unwrap()
+            .script
+            .get_or_insert_with(landmark_ai::Script::default)
+            .reprotecting = reprotecting;
+        self.landmark_shield(id, true);
         Ok(())
     }
     pub(super) fn sphinx_movement(&self, id: i32) -> Result<(Motion, f32)> {
         let e = &self.entities[&id];
         if e.kind == 0xd54 {
-            return Ok((Motion::Wander, crate::encounter::nr_speed(0.5)));
+            // StayCloseToSpawn (range 12) takes the movement bucket from Wander; both run at speed 0.55.
+            return Ok(if e.pos.distance(e.home) > 12. {
+                (
+                    Motion::Protect {
+                        anchor: Anchor::Home,
+                        distance: 12.,
+                    },
+                    xml_speed(0.55),
+                )
+            } else {
+                (Motion::Wander, xml_speed(0.55))
+            });
         }
-        Ok(match e.stage.context("Reaper movement phase missing")? {
-            0 if e.pos.distance(e.home) > 10. => (
+        if e.script.as_ref().is_some_and(|s| s.reprotecting) {
+            return Ok((
                 Motion::Protect {
-                    anchor: Anchor::Home,
-                    distance: 10.,
+                    anchor: Anchor::QuestMember(0xd54),
+                    distance: 2.,
                 },
-                crate::encounter::nr_speed(3.),
-            ),
-            0 => (Motion::Wander, crate::encounter::nr_speed(3.)),
-            1 | 3 => (Motion::Stationary, 0.),
-            2 => (
-                Motion::Chase {
-                    sight: 10.,
-                    stop: 3.,
-                },
-                crate::encounter::nr_speed(0.7),
-            ),
+                xml_speed(1.),
+            ));
+        }
+        let follow = Motion::Follow {
+            sight: 10.,
+            stop: 2.5,
+            idle: 0.,
+            duration: 0,
+            cooldown: 0,
+        };
+        Ok(match e.stage.context("Reaper movement phase missing")? {
+            sphinx::REAPER_BREAK | sphinx::REAPER_BREAK2 => (Motion::Wander, xml_speed(3.)),
+            sphinx::REAPER_SLOW_FOLLOW => (follow, xml_speed(0.5)),
+            sphinx::REAPER_FAST_FOLLOW => (follow, xml_speed(0.8)),
+            sphinx::REAPER_SPLASH | sphinx::REAPER_DIE => (Motion::Stationary, 0.),
             _ => bail!("invalid Reaper movement phase"),
         })
     }
