@@ -11,12 +11,17 @@ const MAX_ROOMS: usize = 30;
 pub const SUMMON_LIMIT: usize = (MAX_ROOMS + 2) * 4 * 20;
 
 pub const BOSS: u16 = 0x1720;
+/// Lord Ruthven's own bats, which escort him in both bat forms (Release 7.0 server data (early 2013), manorOfTheImmortals.xml
+/// "Vampire Bat").
 pub const BAT: u16 = 0x1721;
 pub const CREATURE: u16 = 0x1722;
+/// Bat Swarm 1 and 2: the invisible leaders of his second and third bat groups, each with 10 swarmers (ESCORT, CHASER).
 pub const SWARM: u16 = 0x1723;
 pub const ESCORT: u16 = 0x1724;
 pub const DECOY: u16 = 0x1725;
 pub const CHASER: u16 = 0x1726;
+/// The room and treasure-coffin bat, the one that gives experience.
+pub const SWARMER: u16 = 0x1727;
 pub const COFFIN: u16 = 0x1737;
 pub const FERATU: u16 = 0x1738;
 pub const BOOKCASE: u16 = 0x181a;
@@ -29,39 +34,121 @@ pub const ROSTER: [u16; 18] = [
     0x172c, COFFIN, FERATU, KAGE, MINE, GRAVE,
 ];
 
-// Ruthven's cycle in five 2012 fights (OvCgRMN_JAw 2012-05-23 … I0XgIrF-BTQ 2012-12-22; YJQPDEw20f4 2012-10-03 the cleanest):
-// ≈20.3 s (17.7-22.8, n = 9) of daggers ≈2.5 s (2.2-3.2), a ritual from the sprite change to the bats ≈5.7 s (rings, then the coffin
-// throws ≈3.4 s after ring 1), and bats ≈12 s (11.5-13). The 2012 guide establishes timed returns, not a coffin kill gate:
-// https://web.archive.org/web/20120516045129id_/http://forums.wildshadow.com/wiki/realm-mad-god/manor-immortals
-pub const DAGGERS_MS: u64 = 2500;
-pub const RITUAL_MS: u64 = 5700;
-pub const BATS_MS: u64 = 12000;
-pub const CYCLE_MS: u64 = DAGGERS_MS + RITUAL_MS + BATS_MS;
-/// Ring 1 comes 0.2 s after the sprite change; the four coffins are thrown ≈3.1-3.7 s after ring 1 and fly ≈1.0-1.4 s.
-pub const COFFIN_TOSS_MS: u64 = 3600;
+// Lord Ruthven runs the state machine of Release 7.0 server data (early 2013), manorOfTheImmortals.xml "Lord Ruthven", wherever 2012
+// footage did not measure something else (OvCgRMN_JAw 2012-05-23, Dn8ki2prSr0 2012-07-15, YJQPDEw20f4 2012-10-03, I0XgIrF-BTQ 2012-12-22):
+// - Ini: he wakes when a player comes within 9 tiles or he has lost 0.5 % of his HP.
+// - Regular (daggers, the only state he can be hurt in): the first time his HP drops below 65 %, 35 % and 8 % he goes to ThrowOff at
+//   once. Otherwise, after 3 s he throws his coffins if no Coffin Creature lives; while one lives the daggers go on to 7 s and he turns
+//   into bats with no throw. In Dn8ki2prSr0 the coffins thrown at t=47.0-47.8 land by 48.5 and time out at 20 s, and the next throw
+//   without rings comes at t=69.8-70.3, 8 s into the dagger phase that began at t=61.5-62.0. A solo fight of about 7 cycles,
+//   ZMEoPxGD8IQ 2012-07-27, shows 3 ring events only (t=377.63 two rings 0.85 s apart, 0° then 8°; t=419.15; t=465.93 five rings of 24
+//   and 12 shots), throws without rings after walking back to his spawn (t=359.7-360.97, 398.05) and none while creatures lived.
+// - ThrowOff (the sprite change and the rings), 2 s at 65 % and 35 %, 3 s at 8 %; then ThrowCoffins: back to his spawn for 1 s, four
+//   coffins, and 0.2 s later his bats. The 2012 timings fit: ring 1 to the throw ≤3.07 s at 65 % (YJQPDEw20f4 t=211.93-215.0) and
+//   3.7 s at 8 % (Dn8ki2prSr0 t=87.92-91.6).
+// - TurnIntoBats above 80 % HP (68 % after a throw): invisible, he charges with 15 bats for 10 s. DualSwarms below: 1.6 s back to his
+//   spawn, then three groups of 10 bats part west, east and north and charge for 10 s, and all regroup at his spawn. Then TurnBack: 1 s
+//   invincible while he reappears.
+pub const WAKE: f32 = 9.;
+/// The ThrowOff gates, in tenths of a percent of his maximum HP.
+pub const GATES: [i32; 3] = [650, 350, 80];
+pub const DAGGERS_MS: u64 = 3000;
+pub const DAGGERS_MAX_MS: u64 = 7000;
+/// ThrowOff lasts 2 s at the first two gates and 3 s at the last.
+pub const RINGS_MS: [u64; 3] = [2000, 2000, 3000];
+/// ThrowCoffins: he returns to his spawn for 1 s, throws, and turns into bats 0.2 s later.
+pub const POSITION_MS: u64 = 1000;
+pub const THROW_MS: u64 = 1200;
+/// The coffins land 8.5 tiles out and fly ≈1.0-1.4 s (2012 footage, 5 throws).
+pub const THROW_RANGE: f32 = 8.5;
 pub const COFFIN_FLIGHT_MS: u64 = 1200;
-pub fn phase(elapsed: u64) -> (u64, u64) {
-    let t = elapsed % CYCLE_MS;
-    let (part, start) = if t < DAGGERS_MS {
-        (0, 0)
-    } else if t < DAGGERS_MS + RITUAL_MS {
-        (1, DAGGERS_MS)
-    } else {
-        (2, DAGGERS_MS + RITUAL_MS)
-    };
-    (elapsed / CYCLE_MS * 3 + part, t - start)
+pub const BATS_MS: u64 = 10000;
+pub const BAT_ESCORT: usize = 15;
+/// DualSwarms: Position 1.6 s, Split 0.6 s, Part 1 s, Attack 10 s, Regroup 1 s, then TurnBack.
+pub const SWARMS_MS: [u64; 5] = [1600, 2200, 3200, 13200, 14200];
+pub const SWARM_SIZE: usize = 10;
+pub const REFORM_MS: u64 = 1000;
+/// Lord Ruthven's states (`stage`); each dagger band and each gate is its own state, so a state fixes his weapons.
+pub mod ruthven {
+    pub const DAGGERS: u64 = 1;
+    pub const RINGS: u64 = 4;
+    pub const THROW: u64 = 7;
+    pub const BATS: u64 = 8;
+    pub const SWARMS: u64 = 9;
+    pub const REFORM: u64 = 10;
 }
-/// Dagger volleys grow 3 → 5 → 18 over the fight, ≈11° → ≈15° → exactly 20° apart (18 make a full ring). The HP bands are estimated
-/// from one fight (YJQPDEw20f4: 5 from about a third of his HP lost, 18 from about two thirds).
-pub fn daggers(hp: i32) -> (usize, f32) {
+/// Dagger volleys grow 3 → 5 → 18 over the fight; the count is chosen once, when the dagger phase starts (Release 7.0 state Choose),
+/// and 2012 footage saw it change only between cycles. The 2012 bands sit at about two thirds and one third of his HP (YJQPDEw20f4,
+/// one fight), and the 18-ring already flew at about a third (YJQPDEw20f4 t=248.43), so the XML's 9-dagger band below 50 % is not used.
+pub fn band(hp: i32) -> u64 {
     if hp * 3 > 15000 * 2 {
-        (3, 11.)
+        0
     } else if hp * 3 > 15000 {
-        (5, 15.)
+        1
     } else {
-        (18, 20.)
+        2
     }
 }
+/// Count and spacing per band: 12° (XML Daggers1; 10-12° in YJQPDEw20f4 t=209.13), 15° and exactly 20° (a full ring of 18).
+pub fn daggers(band: u64) -> (usize, f32) {
+    [(3, 12.), (5, 15.), (18, 20.)][band as usize]
+}
+/// The rings of each ThrowOff gate: (delay after the sprite change in ms, shots, rotation in degrees). Release 7.0 fires P1's rings
+/// 0.8 s apart, P2's 0.4 s apart (its fourth never fires before the 2 s exit) and five at 8 %, alternating 24 × 15° and 12 × 30°,
+/// every other ring turned 8°. 2012 footage puts ring 1 0.13-0.25 s after the sprite change (YJQPDEw20f4 t=249.57-249.80, ring 2
+/// ≈+8°), where the XML waits 1.0 s (0.6 s at 8 %), so each set starts at 0.2 s.
+pub fn rings(gate: usize) -> &'static [(u64, usize, f32)] {
+    const RINGS: [&[(u64, usize, f32)]; 3] = [
+        &[(200, 24, 0.), (1000, 24, 8.)],
+        &[(200, 24, 0.), (600, 24, 8.), (1000, 24, 0.)],
+        &[
+            (200, 24, 0.),
+            (600, 12, 8.),
+            (1000, 24, 0.),
+            (1400, 12, 8.),
+            (1800, 24, 0.),
+        ],
+    ];
+    RINGS[gate]
+}
+/// A Release 7.0 speed `s` moves 5·s tiles/s (Release 7.0 server data (early 2013), behavior.cc `speed_ * dt * 5`); the engine divides
+/// NPC speeds by 1.5.
+pub const fn xml_speed(s: f32) -> f32 {
+    s * 7.5
+}
+/// A measured speed in tiles/s, as the engine's NPC speed.
+pub const fn tiles_per_s(measured: f32) -> f32 {
+    measured * 1.5
+}
+/// Hall enemies' Release 7.0 attack loops.
+pub mod guard {
+    /// Armor Guard states: Barrage 3.8 s, SlowShot 3.8 s, BombToss 6.2 s; each picks one of the other two at random.
+    pub const BARRAGE: u64 = 0;
+    pub const SLOW_SHOT: u64 = 1;
+    pub const BOMB_TOSS: u64 = 2;
+    pub const MS: [u64; 3] = [3800, 3800, 6200];
+    /// RockBomb: thrown at a player within 8 tiles every 3 s in BombToss; it lands 1.5 s later and bursts into 8 spikes.
+    pub const TOSS_RANGE: f32 = 8.;
+    pub const TOSS_MS: u64 = 3000;
+}
+/// RockBomb: in 2012 a rock that nobody killed was gone 0.48 s (wRCpJLqPxLw 2012-07-25 t=38.77-39.24) and 0.70 s (ZMEoPxGD8IQ
+/// 2012-07-27 t=183.17-183.87, with a ring of 8 lavender spikes ≈45° apart on the world axes) after it appeared, where Release 7.0
+/// server data (early 2013), manorOfTheImmortals.xml "RockBomb" waits 1.8 s (Explode initialDelay); 0.6 s is within a 200 ms server tick
+/// of both. The red burst as it appears is the toss placeholder's red Nova (Release 7.0 server data (early 2013), behavior.cc
+/// `ObjectTossBehavior::Toss`: a placeholder that decays in a red Nova after 1.5 s), not the spikes.
+pub const ROCK_FUSE_MS: u64 = 600;
+/// Coffin Creature: Shut 0.4 s, Opening 0.6 s, Shoot 3 s (one shot per server tick from 0.2 s), Closing 0.6 s, again and again; the
+/// 123.5.1 client animates the lid on the same 4.6 s loop.
+pub const CREATURE_OPEN_MS: u64 = 1000;
+pub const CREATURE_FIRE_MS: u64 = 3000;
+pub const CREATURE_CYCLE_MS: u64 = 4600;
+pub const CREATURE_LIFE_MS: u64 = 20000;
+/// The independent Lil Feratu rolls of a Coffin Creature's death (MetamorphoseAtDeath × 4).
+pub const FERATU_ROLLS: [f64; 4] = [0.5, 0.5, 0.4, 0.3];
+/// A treasure coffin wakes below 65 % HP: half the time a Coffin Creature, else a 2 s wave of 1 Nosferatu and up to 4 × 8 Vampire Bat
+/// Swarmers (2012: it reacted between the read-outs 15319 and 12993 HP, uOYS8_HhIZ4 2012-08-29 t=136.6-137.0; 15-25 bats seen).
+pub const COFFIN_WAKE: i32 = 650;
+pub const COFFIN_WAVE_MS: u64 = 2000;
 pub fn initial_condition(kind: u16) -> i32 {
     use crate::condition::{ARMORED, INVINCIBLE, bit};
     match kind {
@@ -77,45 +164,40 @@ pub fn profile(kind: u16) -> Profile {
         BOSS => (WanderHome { radius: 1. }, 1., 30.),
         // Bat speeds are straight flights in YJQPDEw20f4 (2012-10-03), which plays at 1.0× (its SPD-57 warrior tops out at
         // 8.3 tiles/s), scaled by 2.25 like the Hellhounds below. Room Swarmers fly ≈6.5 tiles/s (24 flights t=88-106, IQR
-        // 6.3-6.7), coffin-wave bats ≈5.6 (11 flights t=160-171, IQR 4.8-6.0). Decoy bats were never told apart from his own
-        // on screen, so they take his own bats' speed (estimate).
-        BAT | CHASER | 0x1727 => (
-            Chase {
-                sight: 20.,
-                stop: if kind == BAT { 2. } else { 0. },
-            },
-            match kind {
-                0x1727 => 6.5 * 2.25,
-                BAT => 5.6 * 2.25,
-                _ => 6. * 2.25,
-            },
-            1.,
-        ),
-        // Ruthven's own bats fly ≈6.0 tiles/s (9 flights t=220-229, IQR 5.7-6.5; others hover in the cloud) and the cloud they
-        // follow travels ≈4.7 (nine half-second minimap windows t=218-226, 2.5-7.7), YJQPDEw20f4 2012-10-03.
-        ESCORT => (
+        // 6.3-6.7); Ruthven's bats ≈6.0 (9 flights t=220-229, IQR 5.7-6.5; others hover in the cloud). His three groups were
+        // never told apart on screen, so all of them take that speed. Release 7.0 server data (early 2013), manorOfTheImmortals.xml:
+        // his bats Protect their leader (back once more than 2 tiles off, until within 0.75) and wander between; Swarmers Charge
+        // within 10 tiles, cooldown 0.6 s, and wander 6.25 tiles/s between.
+        BAT | ESCORT | CHASER => (
             Protect {
                 anchor: Anchor::Parent,
-                distance: 4.,
+                distance: 0.75,
             },
             6. * 2.25,
             1.,
         ),
-        SWARM => (
-            Protect {
-                anchor: Anchor::Parent,
-                distance: 0.3,
+        SWARMER => (
+            Charge {
+                sight: 10.,
+                cooldown: 600,
+                delay: 0,
+                stop: 0.1,
+                idle: tiles_per_s(6.25),
             },
-            4.7 * 2.25,
-            0.,
+            6.5 * 2.25,
+            1.,
         ),
-        // The minimap groups moved alike whether his own or a decoy, so a decoy's centre takes his swarm's speed (estimate).
-        DECOY => (
-            Chase {
-                sight: 20.,
-                stop: 2.,
+        // Bat Swarm 1 and 2 are invisible: they part 4 tiles at 10 tiles/s, then Charge at 10 tiles/s within 12 tiles (Release 7.0
+        // server data (early 2013), manorOfTheImmortals.xml "Bat Swarm 1" states Part and Attack).
+        SWARM | DECOY => (
+            Charge {
+                sight: 12.,
+                cooldown: 0,
+                delay: 0,
+                stop: 0.1,
+                idle: 0.,
             },
-            4.7 * 2.25,
+            10. * 2.25,
             0.,
         ),
         CREATURE | COFFIN | ROCK => (Stationary, 0., 10.),
@@ -128,39 +210,35 @@ pub fn profile(kind: u16) -> Profile {
             2.,
             10.,
         ),
-        0x1729 => (
-            Chase {
-                sight: 10.,
-                stop: 1.,
-            },
-            2.,
-            10.,
-        ),
+        // The Armor Guard only wanders, at 1.25 tiles/s (Release 7.0 server data (early 2013), manorOfTheImmortals.xml "Armor Guard").
+        0x1729 => (Wander, 1.25 * 2.25, 10.),
         // Hellhounds dash at ≈9.5 tiles/s and stop ≈1.5 tiles short (two hounds, wRCpJLqPxLw 2012-07-25 at 1.00×); `speed` here is
-        // divided by 1.5 below and again by the engine, so the measured speed is scaled by 2.25.
+        // divided by 1.5 below and again by the engine, so the measured speed is scaled by 2.25. Release 7.0 server data (early 2013),
+        // manorOfTheImmortals.xml "Hellhound": a dash locks on within 16 tiles, 2.6 s apart, and it wanders 3.5 tiles/s between.
         0x172b => (
             Charge {
-                sight: 6.,
-                cooldown: 0,
+                sight: 16.,
+                cooldown: 2600,
                 delay: 0,
                 stop: 1.5,
-                idle: 0.,
+                idle: tiles_per_s(3.5),
             },
             9.5 * 2.25,
             10.,
         ),
-        0x172c => (
-            Charge {
-                sight: 6.,
-                cooldown: 0,
-                delay: 0,
-                stop: 1.,
-                idle: 0.,
+        // Hit and run (Release 7.0 server data (early 2013), manorOfTheImmortals.xml "Lesser Bald Vampire" and "Lil Feratu"): follow
+        // at 4 tiles/s for 2 s, rest 2.6 s, back off, charge, wander. `World::manor_movement` runs the whole bucket.
+        0x172c | FERATU => (
+            Follow {
+                sight: 10.,
+                stop: 2.,
+                idle: tiles_per_s(if kind == FERATU { 4. } else { 2.5 }),
+                duration: 2000,
+                cooldown: 2600,
             },
-            6.,
-            9.,
+            4. * 2.25,
+            10.,
         ),
-        FERATU => (WanderHome { radius: 1. }, 1., 8.),
         _ => unreachable!("unregistered Manor actor {kind:#x}"),
     };
     Profile {
@@ -230,6 +308,47 @@ pub mod tuning {
     /// 13x14 shapes each appear in 4 of 6 maps.
     pub const VAULTS: RangeInclusive<usize> = 1..=2;
     pub const VAULT_WEIGHTS: [(&str, f64, usize); 2] = [("vault", 1.0, 1), ("vault_b", 1.0, 1)];
+    /// Where a room enemy stands: the room centre (each next one on the nearest free floor), within `SALT` tiles of it, or anywhere.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Place {
+        Center,
+        CenterPlusSalt,
+        Anywhere,
+    }
+    pub const SALT: f32 = 1.5;
+    /// Room enemies: (kind, chance, fewest, most, place); every entry rolls on its own. A branch-end room (the last room of a side
+    /// branch) uses `BRANCH_END`; any other room one of `ROOM_SETS` (Release 7.0 server data (early 2013), dungeons.xml "Manor of the
+    /// Immortals" rooms branchEnd and default).
+    pub type Set = &'static [(u16, f64, usize, usize, Place)];
+    pub const BRANCH_END: Set = &[
+        (0x172b, 0.3, 2, 4, Place::Center),
+        (0x1729, 0.3, 2, 3, Place::Anywhere),
+        (0x1728, 0.3, 2, 3, Place::CenterPlusSalt),
+        (super::COFFIN, 0.1, 1, 2, Place::CenterPlusSalt),
+    ];
+    pub const ROOM_SETS: [Set; 4] = [
+        &[
+            (0x172b, 0.2, 2, 4, Place::Center),
+            (super::SWARMER, 0.2, 10, 20, Place::Anywhere),
+            (0x1729, 0.2, 2, 3, Place::Anywhere),
+            (0x1728, 0.2, 1, 2, Place::CenterPlusSalt),
+            (0x172c, 0.2, 4, 7, Place::Center),
+        ],
+        &[
+            (0x172b, 0.2, 1, 2, Place::Center),
+            (super::SWARMER, 0.2, 8, 15, Place::Anywhere),
+            (0x172c, 0.2, 2, 4, Place::Center),
+            (0x1729, 0.2, 1, 2, Place::Anywhere),
+        ],
+        &[
+            (0x172b, 0.2, 1, 2, Place::Center),
+            (super::SWARMER, 0.2, 5, 10, Place::Anywhere),
+            (0x172c, 0.2, 2, 5, Place::Center),
+            (0x1729, 0.2, 1, 2, Place::Anywhere),
+            (0x1728, 0.2, 1, 2, Place::CenterPlusSalt),
+        ],
+        &[(super::SWARMER, 0.5, 5, 12, Place::Anywhere)],
+    ];
     /// Largest layout: the five tile-exact maps span 161-237 x 168-238 tiles; larger plans are redrawn.
     pub const MAX_EXTENT: i32 = 240;
     /// The layout's bounding box is centred in this square world.
@@ -532,6 +651,25 @@ fn bounds(nodes: &[Node]) -> (i32, i32, i32, i32) {
     )
 }
 
+/// The enemies of an ordinary room: a branch end rolls `BRANCH_END`, any other room one of `ROOM_SETS`.
+fn room_pack(branch_end: bool, rng: &mut StdRng) -> Vec<(u16, tuning::Place)> {
+    let set = if branch_end {
+        tuning::BRANCH_END
+    } else {
+        *tuning::ROOM_SETS.choose(rng).unwrap()
+    };
+    let mut pack = vec![];
+    for &(kind, chance, fewest, most, place) in set {
+        if rng.gen_bool(chance) {
+            pack.extend(std::iter::repeat_n(
+                (kind, place),
+                rng.gen_range(fewest..=most),
+            ));
+        }
+    }
+    pack
+}
+
 pub fn generate(content: &Content, seed: u64) -> Result<Map> {
     Ok(build(content, seed)?.0)
 }
@@ -690,27 +828,46 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
         }
     }
     // The first room past the start holds Hellhounds (Bleeding 6-8 s after entering in two 2012 runs; seven Hellhounds in TKR's first
-    // room). Other rooms mixed their enemies in 2012: an Armor Guard room also held a Nosferatu and bats (RouEGVH0_eQ 2012-08-05,
-    // wRCpJLqPxLw 2012-07-25), and 2-3 Lesser Bald Vampires guarded a hidden coffin room. Room bats are Vampire Bat Swarmers placed
-    // directly (125 HP, they give XP). Pack and bat-group sizes are estimates.
+    // room), and 2-3 Lesser Bald Vampires guarded a hidden coffin room. Other rooms mixed their enemies in 2012: an Armor Guard room
+    // also held a Nosferatu and bats (RouEGVH0_eQ 2012-08-05, wRCpJLqPxLw 2012-07-25), as the generator's independent rolls below do.
+    let leaf = |i: usize| {
+        !path.contains(&i)
+            && !nodes[i].name.starts_with("vault")
+            && !nodes.iter().any(|n| {
+                !n.name.starts_with("vault") && n.link.as_ref().is_some_and(|l| l.parent == i)
+            })
+    };
     for (i, n) in nodes.iter().enumerate() {
         if i == 0 || n.name == "boss" {
             continue;
         }
-        let mut pack: Vec<u16> = if n.name.starts_with("vault") {
-            vec![0x172c; rng.gen_range(2..=3)]
+        let pack: Vec<(u16, Place)> = if n.name.starts_with("vault") {
+            vec![(0x172c, Place::Anywhere); rng.gen_range(2..=3)]
         } else if i == path[1] {
-            vec![0x172b; 4]
+            vec![(0x172b, Place::Anywhere); 4]
         } else {
-            (0..rng.gen_range(3..=5))
-                .map(|_| *[0x1728, 0x1729, 0x172b, 0x172c].choose(&mut rng).unwrap())
-                .collect()
+            room_pack(leaf(i), &mut rng)
         };
-        if !n.name.starts_with("vault") && i != path[1] && rng.gen_bool(0.4) {
-            pack.extend(std::iter::repeat_n(0x1727, rng.gen_range(5..=10)));
-        }
-        for (p, kind) in floors[i].choose_multiple(&mut rng, pack.len()).zip(pack) {
-            map.cells[at(*p)].object = Some(kind);
+        let center = (
+            n.rect.x as f32 + n.rect.w as f32 / 2.,
+            n.rect.y as f32 + n.rect.h as f32 / 2.,
+        );
+        let mut free = floors[i].clone();
+        for (kind, place) in pack {
+            let from_center =
+                |p: &(i32, i32)| (p.0 as f32 + 0.5 - center.0).hypot(p.1 as f32 + 0.5 - center.1);
+            let nearest = (0..free.len())
+                .min_by(|&a, &b| from_center(&free[a]).total_cmp(&from_center(&free[b])));
+            let near: Vec<_> = (0..free.len())
+                .filter(|&k| from_center(&free[k]) <= SALT)
+                .collect();
+            let pick = match place {
+                Place::Center => nearest,
+                Place::CenterPlusSalt => near.choose(&mut rng).copied().or(nearest),
+                Place::Anywhere => (!free.is_empty()).then(|| rng.gen_range(0..free.len())),
+            };
+            let Some(k) = pick else { break };
+            map.cells[at(free.swap_remove(k))].object = Some(kind);
         }
     }
     for c in &map.cells {
@@ -759,6 +916,42 @@ mod tests {
             }
         }
         seen
+    }
+
+    #[test]
+    fn manor_rooms_roll_the_release_7_enemy_sets() {
+        use tuning::Place;
+        let mut rng = StdRng::seed_from_u64(7);
+        let (mut empty, mut coffins) = (0, 0);
+        for _ in 0..4000 {
+            let pack = room_pack(false, &mut rng);
+            let count = |kind| pack.iter().filter(|e| e.0 == kind).count();
+            empty += usize::from(pack.is_empty());
+            // Bat groups of 5-20 (sets of 10-20, 8-15, 5-10, 5-12), never with a coffin; at most one set's group of each kind.
+            let bats = count(SWARMER);
+            assert!(bats == 0 || (5..=20).contains(&bats), "{bats} bats");
+            assert!(count(0x172b) <= 4 && count(0x1729) <= 3 && count(0x1728) <= 2);
+            assert!(count(0x172c) <= 7 && count(COFFIN) == 0);
+            for (kind, place) in &pack {
+                let expected = match *kind {
+                    0x172b | 0x172c => Place::Center,
+                    0x1728 => Place::CenterPlusSalt,
+                    _ => Place::Anywhere,
+                };
+                assert_eq!(*place, expected, "{kind:#x}");
+            }
+            let end = room_pack(true, &mut rng);
+            assert!(
+                end.iter()
+                    .all(|e| matches!(e.0, 0x172b | 0x1729 | 0x1728 | COFFIN))
+            );
+            let ends = |kind| end.iter().filter(|e| e.0 == kind).count();
+            assert!(ends(COFFIN) <= 2 && ends(0x172b) <= 4 && ends(0x1728) <= 3);
+            coffins += usize::from(ends(COFFIN) > 0);
+        }
+        // An ordinary room is empty with P = (0.8^5 + 0.8^4 + 0.8^5 + 0.5) / 4 ≈ 0.39; a branch end holds coffins 10 % of the time.
+        assert!((1400..1700).contains(&empty), "{empty} empty rooms");
+        assert!((300..500).contains(&coffins), "{coffins} coffin rooms");
     }
 
     #[test]

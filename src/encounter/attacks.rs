@@ -44,6 +44,8 @@ pub(crate) struct Attack {
     pub range: f32,
     pub predict: Prediction,
     pub enabled: bool,
+    /// Aimed only along a clear line to the target (Release 7.0 targeted shots and tosses in dungeons).
+    pub sight: bool,
 }
 impl Attack {
     pub(super) fn fan(projectile: u8, count: usize, gap: f32, interval: u64, range: f32) -> Self {
@@ -61,6 +63,7 @@ impl Attack {
             range,
             predict: Prediction::None,
             enabled: true,
+            sight: false,
         }
     }
     pub(super) fn ring(projectile: u8, count: usize, interval: u64, range: f32) -> Self {
@@ -105,6 +108,10 @@ impl Attack {
     }
     pub(super) fn ahead(mut self, chance: f64) -> Self {
         self.predict = Prediction::Ahead(chance);
+        self
+    }
+    pub(super) fn sight(mut self) -> Self {
+        self.sight = true;
         self
     }
     pub(super) fn fixed(mut self, angle: f32) -> Self {
@@ -254,50 +261,90 @@ pub(crate) fn abyss_schedule(kind: u16, elapsed: u64) -> Schedule {
         attacks,
     }
 }
-fn manor_schedule(kind: u16, hp: i32, elapsed: u64) -> Schedule {
+/// The Manor's attacks in `stage` (Lord Ruthven's state, the Armor Guard's attack loop; 0 for the rest), `age` ms into it. Unless a
+/// comment says otherwise, counts, spacing, cadence, range and lead follow Release 7.0 server data (early 2013),
+/// manorOfTheImmortals.xml, which shares every projectile with the 123.5.1 client; aimed shots need a clear line, as there.
+pub(crate) fn manor_schedule(kind: u16, stage: u64, age: u64) -> Schedule {
     use crate::dungeon::manor::*;
-    let mut state = 0;
-    let mut age = elapsed;
+    let mut state = stage;
+    let mut age = age;
     let fan = Attack::fan;
     let attacks = match kind {
-        BOSS => {
-            let (phase, t) = crate::dungeon::manor::phase(elapsed);
-            age = t;
-            state = phase;
-            match phase % 3 {
-                // A volley every ≈0.45 s, often 90-180° away from the player: the direction rule is unknown, so each volley takes a
-                // pseudo-random bearing (the daggers' count and spacing follow his HP, see `daggers`).
-                0 => {
-                    let (count, gap) = daggers(hp);
-                    let bearing = (phase * 7919 + t / 450 * 104_729) % 360;
-                    vec![fan(0, count, gap, 450, 30.).fixed((bearing as f32).to_radians())]
-                }
-                // Four rings of 24 Ruthven Shots 15° apart, one shot due east, from 0.2 s after the sprite change, ≈0.4 s apart.
-                1 => (0..4)
-                    .map(|k| {
-                        Attack::ring(1, 24, 1, 30.)
-                            .fixed(0.)
-                            .delay(200 + 400 * k)
-                            .once()
-                    })
-                    .collect(),
-                2 => vec![],
-                _ => unreachable!(),
+        BOSS => match stage {
+            // Volleys ≈0.45 s apart in 2012 (YJQPDEw20f4 t=208.67-210.77, 229.67-230.10, 248.43-248.87), within 8 tiles, always led by
+            // 0.8 s of the player's motion: a player walking at him at 2.7 tiles gets them behind his back, which is why 2012 volleys
+            // flew 90-180° off the player (YJQPDEw20f4 t=208.67-210.77). Release 7.0 state Regular, embed daggers.
+            ruthven::DAGGERS..ruthven::RINGS => {
+                let (count, gap) = daggers(stage - ruthven::DAGGERS);
+                vec![fan(0, count, gap, 450, 8.).ahead(1.).sight()]
             }
-        }
+            // ThrowOff: Ruthven Shot rings fixed to the world axes, one shot due east or 8° south of it (`rings`).
+            ruthven::RINGS..ruthven::THROW => rings((stage - ruthven::RINGS) as usize)
+                .iter()
+                .map(|&(at, shots, turn)| {
+                    Attack::ring(1, shots, 1, 0.)
+                        .fixed(turn.to_radians())
+                        .delay(at)
+                        .once()
+                })
+                .collect(),
+            _ => vec![],
+        },
         BAT | ESCORT | CHASER => vec![fan(0, 1, 0., 900, 1.)],
-        0x1727 => vec![fan(0, 1, 0., 100, 1.)],
-        // A landed coffin opens (red eyes) 0.4-0.8 s after landing, then fires single aimed Coffin Bullets about every 0.2 s.
-        CREATURE => vec![fan(0, 1, 0., 200, 4.).delay(600)],
-        FERATU => vec![fan(0, 5, 9., 1200, 8.)],
-        // Bone Swipe: 3 shots 25° apart, aimed, ≈2 s apart (two videos; the interval LOW); Vampire Magic 5 side by side.
-        0x1728 => vec![fan(0, 3, 25., 2000, 8.), fan(1, 5, 5., 1700, 9.)],
-        0x1729 => vec![fan(0, 2, 180., 1500, 10.), fan(1, 1, 0., 750, 8.)],
-        // A landed RockBomb bursts red and is gone ≈0.5 s later (RouEGVH0_eQ 2012-08-05): its spikes fire on landing (count unknown).
-        ROCK => vec![Attack::ring(0, 8, 50, 0.).fixed(0.).delay(50).once()],
-        // Fans ≈10.5° apart (at least 3 shots seen; count and cadence unmeasured).
-        0x172b => vec![fan(0, 5, 10.5, 1500, 10.)],
-        0x172c => vec![fan(0, 3, 5., 1500, 9.)],
+        SWARMER => vec![fan(0, 1, 0., 100, 1.)],
+        // One Coffin Bullet per server tick within 9 tiles while the lid is open (`CREATURE_*`), from 0.2 s into each opening.
+        CREATURE => {
+            state = age / CREATURE_CYCLE_MS;
+            age %= CREATURE_CYCLE_MS;
+            let open = (CREATURE_OPEN_MS..CREATURE_OPEN_MS + CREATURE_FIRE_MS).contains(&age);
+            vec![
+                fan(0, 1, 0., 200, 9.)
+                    .sight()
+                    .delay(CREATURE_OPEN_MS + 200)
+                    .enabled(open),
+            ]
+        }
+        FERATU => vec![fan(0, 5, 15., 1000, 10.).ahead(0.75).sight()],
+        // Bone Swipe 3 × 25° every 2 s (two 2012 videos), first after 1 s; Vampire Magic 5 × 4° every 3 s (5 shots and a 4-6° gap seen,
+        // wRCpJLqPxLw 2012-07-25).
+        0x1728 => vec![
+            fan(0, 3, 25., 2000, 10.).delay(1000).ahead(0.75).sight(),
+            fan(1, 5, 4., 3000, 10.).ahead(0.75).sight(),
+        ],
+        // Barrage: 5 aimed pairs of Rockbomb Spikes 0.2 s apart every 2 s. SlowShot: world-fixed pairs of ArmorGuard Attacks back to
+        // back at 0°, 45°, 90°, 135°, 0.6 s apart (one 2012 pair flew across the line to the player, wRCpJLqPxLw t=35.3-35.6). BombToss:
+        // single spikes at 0°, 90°, 180°, 270° 0.6 s apart every 2.4 s; the rocks are thrown by `World::manor_mechanics`.
+        0x1729 => match stage {
+            guard::BARRAGE => (0..5)
+                .map(|k| fan(1, 2, 10., 2000, 10.).delay(200 * k).ahead(1.).sight())
+                .collect(),
+            guard::SLOW_SHOT => (0..4)
+                .map(|k| {
+                    fan(0, 2, 180., 4000, 0.)
+                        .fixed((45. * k as f32).to_radians())
+                        .offset(90.)
+                        .delay(600 * k)
+                })
+                .collect(),
+            _ => (0..4)
+                .map(|k| {
+                    fan(1, 1, 0., 2400, 0.)
+                        .fixed((90. * k as f32).to_radians())
+                        .delay(600 * k)
+                })
+                .collect(),
+        },
+        // 8 Rockbomb Spikes 45° apart from due east as the rock explodes (ZMEoPxGD8IQ 2012-07-27 t=183.90; Explode numShots 8).
+        ROCK => vec![
+            Attack::ring(0, 8, 1, 0.)
+                .fixed(0.)
+                .delay(ROCK_FUSE_MS)
+                .once(),
+        ],
+        // Fans ≈10.5° apart (wRCpJLqPxLw 2012-07-25 t=8.43-8.50); 5 shots every 1 s within 8 tiles, led by 0.8 s.
+        0x172b => vec![fan(0, 5, 10.5, 1000, 8.).ahead(1.).sight()],
+        // 3 shots 5° apart (2012 footage: 3 shots, 5-8°), every 1 s within 10 tiles.
+        0x172c => vec![fan(0, 3, 5., 1000, 10.).ahead(0.75).sight()],
         COFFIN | SWARM | DECOY | KAGE | MINE | GRAVE => vec![],
         _ => unreachable!("unregistered Manor attack"),
     };
@@ -312,22 +359,31 @@ pub(crate) fn manor_entry_schedule(kind: u16, stage: u64, elapsed: u64) -> Sched
     let mut state = stage << 32;
     let mut age = elapsed;
     let attacks = match (kind, stage) {
-        // Bursts of 4 volleys 0.2 s apart, each 2 Specter Shots 180° apart, turning 45° per volley from due east; a burst every ≈2.45 s
-        // (tH9A8yA4XQI 2012-04-03 and jhp6TWhv_44, both checked at 1.0×). No aimed pair was ever seen.
+        // Bursts of 4 volleys, each 2 Specter Shots back to back along 0°, 45°, 90° and 135° from due east, 0, 0.2, 0.4 and 0.8 s into the
+        // burst; a burst every ≈2.45 s (tH9A8yA4XQI 2012-04-03 and jhp6TWhv_44 2012-08-29, both checked at 1.0×; jhp6 volleys at
+        // t=4.02/4.22/4.43/4.82; Release 7.0 server data (early 2013), monsters.xml "Kage Kami" state Normal). No aimed pair was ever seen.
         (KAGE, 2) => {
             let t = elapsed % 2450;
             state += elapsed / 2450;
             age = t;
-            vec![
-                Attack::fan(1, 2, 180., 200, 0.)
-                    .fixed((t / 200) as f32 * 45f32.to_radians())
-                    .enabled(t < 800),
-            ]
+            [0, 200, 400, 800]
+                .into_iter()
+                .enumerate()
+                .map(|(k, at)| {
+                    Attack::fan(1, 2, 180., 2450, 0.)
+                        .fixed((45. * k as f32).to_radians())
+                        .offset(90.)
+                        .delay(at)
+                        .once()
+                })
+                .collect()
         }
-        (KAGE, 3) => vec![Attack::fan(0, 2, 50., 400, 20.)],
+        // Two Specter Spinners 20° apart every 0.4 s within 10 tiles, led by 0.8 s of the player's motion (Release 7.0 server data (early
+        // 2013), monsters.xml "Kage Kami" state Flying).
+        (KAGE, 3) => vec![Attack::fan(0, 2, 20., 400, 10.).ahead(1.)],
         // A mine bursts into 4 Specter Spikes 90° apart, one of them at the nearest player.
         (MINE, 1) => vec![Attack::fan(0, 4, 90., 50, 60.).offset(45.).once()],
-        (KAGE, 0 | 1) | (MINE, 0) => vec![],
+        (KAGE, 0 | 1 | 4 | 5) | (MINE, 0) => vec![],
         _ => unreachable!("invalid Manor entrance phase"),
     };
     Schedule {
@@ -357,7 +413,13 @@ pub(crate) fn schedule(kind: u16, hp: i32, elapsed: u64) -> Option<Schedule> {
         return Some(abyss_schedule(kind, elapsed));
     }
     if crate::dungeon::manor::ROSTER.contains(&kind) {
-        return Some(manor_schedule(kind, hp, elapsed));
+        // Without a running state machine Ruthven is in his dagger phase.
+        let stage = if kind == crate::dungeon::manor::BOSS {
+            crate::dungeon::manor::ruthven::DAGGERS + crate::dungeon::manor::band(hp)
+        } else {
+            0
+        };
+        return Some(manor_schedule(kind, stage, elapsed));
     }
     if crate::dungeon::davy::profile(kind).is_some() {
         return Some(davy_schedule(kind, 1, elapsed));

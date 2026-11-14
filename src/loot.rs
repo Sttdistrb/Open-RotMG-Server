@@ -40,10 +40,24 @@ pub(crate) fn fauna_private_table(kind: u16) -> &'static [(f64, Pick)] {
         ],
         0x924 => &[(0.001, Pick::Item(0xc07))],
         // Owner-only Manor hall drops: Nosferatu Bone Dagger and T8 weapons, Armor Guard T6 weapons (Wild Shadow Manor page, 2012-05-16);
-        // Hellhound T6 weapons, client T6-T7 armour, T3 rings and abilities (2013 page; those tiers drop in 2012 hall footage). Rates kept or
-        // estimated.
-        0x1728 => &[(0.01, Pick::Item(0xc22)), (0.03, Tier(8, WEAPONS))],
-        0x1729 => &[(0.05, Tier(6, WEAPONS))],
+        // Hellhound T6 weapons, client T6-T7 armour, T3 rings and abilities (2013 page; those tiers drop in 2012 hall footage). The
+        // Nosferatu's and Armor Guard's other tiers and their equipment rates are Release 7.0 server data (early 2013),
+        // manorOfTheImmortals.xml (its tiers are the 123.5.1 client's); the Bone Dagger keeps the unique rate.
+        0x1728 => &[
+            (0.01, Pick::Item(0xc22)),
+            (0.02, Tier(8, WEAPONS)),
+            (0.04, Tier(7, ARMOR)),
+            (0.005, Tier(4, RINGS)),
+            (0.025, Tier(3, ABILITIES)),
+        ],
+        0x1729 => &[
+            (0.04, Tier(6, WEAPONS)),
+            (0.02, Tier(7, WEAPONS)),
+            (0.04, Tier(6, ARMOR)),
+            (0.02, Tier(7, ARMOR)),
+            (0.005, Tier(4, RINGS)),
+            (0.01, Tier(4, ABILITIES)),
+        ],
         0x172b => &[
             (0.03, Tier(6, WEAPONS)),
             (0.03, Tier(6, ARMOR)),
@@ -51,11 +65,20 @@ pub(crate) fn fauna_private_table(kind: u16) -> &'static [(f64, Pick)] {
             (0.03, Tier(3, RINGS)),
             (0.03, Tier(3, ABILITIES)),
         ],
+        // Kage Kami: Release 7.0 server data (early 2013), monsters.xml "Kage Kami". 2012 drops agree: a T3 tome and a T6 robe
+        // (2012-04-02), a Ring of Paramount Magic (2012-04-03), "mostly T4 rings" (2012-12-25), in the dated comments of
+        // https://wikiwiki.jp/rmd/Kage%20Kami. The Incantation is on the 2012 pages.
         crate::dungeon::manor::KAGE => &[
-            (0.05, Tier(8, WEAPONS)),
-            (0.05, Tier(7, ARMOR)),
+            (0.1, Tier(3, ABILITIES)),
             (0.05, Tier(4, ABILITIES)),
+            (0.1, Tier(3, RINGS)),
             (0.05, Tier(4, RINGS)),
+            (0.2, Tier(6, WEAPONS)),
+            (0.09, Tier(7, WEAPONS)),
+            (0.05, Tier(8, WEAPONS)),
+            (0.15, Tier(6, ARMOR)),
+            (0.08, Tier(7, ARMOR)),
+            (0.05, Tier(8, ARMOR)),
             // Not in the 2012 bags, so this keeps the merged Release 7.0 rate rather than the old 0.005 placeholder.
             (0.001, Pick::Item(0x722)),
         ],
@@ -132,15 +155,17 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
         // potions anywhere (the dark-blue bags are Holy Water, BagType 3). Rates are estimates fitted to those bag counts.
         // Lord Ruthven: Holy Water in 16 of 17 bags, T5 abilities 4/17, client-T7 armour 6/17 (T8 once), T8-T9 weapons 3/17, T10 weapons
         // per two 2012 pages (never seen), and the four priest-set uniques, Bone Dagger and the Incantation. The Incantation was not in
-        // those bags, so it keeps the merged Release 7.0 rate rather than the old 0.005 placeholder.
+        // those bags, so it keeps the merged Release 7.0 rate rather than the old 0.005 placeholder. T9 armour and the T10 weapon rate are
+        // Release 7.0 server data (early 2013), manorOfTheImmortals.xml "Lord Ruthven" (none of the 17 bags held either: P ≈ 0.24, 0.42).
         crate::dungeon::manor::BOSS => &[
             (0.9, Item(0xc21)),
             (0.25, Tier(5, ABILITIES)),
             (0.35, Tier(7, ARMOR)),
             (0.05, Tier(8, ARMOR)),
+            (0.08, Tier(9, ARMOR)),
             (0.05, Tier(8, WEAPONS)),
             (0.1, Tier(9, WEAPONS)),
-            (0.03, Tier(10, WEAPONS)),
+            (0.05, Tier(10, WEAPONS)),
             (0.05, Item(0xc1d)),
             (0.05, Item(0xc1f)),
             (0.05, Item(0xc20)),
@@ -149,12 +174,16 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.001, Item(0x722)),
         ],
         // A real treasure coffin: Holy Water in 6 of 6 readable bags, T4 abilities and rings, T9 weapons, Bone Dagger 2/8, "any of this
-        // dungeon's UT gear, INC, or holy water" (Wild Shadow Manor page, 2012-04-22 and 05-16).
+        // dungeon's UT gear, INC, or holy water" (Wild Shadow Manor page, 2012-04-22 and 05-16). T7 weapons and armour and T9 armour are
+        // Release 7.0 server data (early 2013), manorOfTheImmortals.xml "Coffin" (no 2012 tooltip read those tiers).
         crate::dungeon::manor::COFFIN => &[
             (1., Item(0xc21)),
             (0.12, Tier(4, ABILITIES)),
             (0.12, Tier(4, RINGS)),
             (0.12, Tier(9, WEAPONS)),
+            (0.1, Tier(7, WEAPONS)),
+            (0.1, Tier(7, ARMOR)),
+            (0.03, Tier(9, ARMOR)),
             (0.15, Item(0xc22)),
             (0.01, Item(0xc1d)),
             (0.01, Item(0xc1f)),
@@ -1936,6 +1965,67 @@ mod manor_loot_tests {
                     .all(|(_, p)| matches!(p, Pick::Item(0xa22 | 0xa23)))
             );
             assert!(!fauna_private_table(kind).is_empty());
+        }
+    }
+
+    #[test]
+    fn manor_equipment_follows_release_7_tiers() {
+        let tiers = |picks: &[(f64, Pick)]| -> Vec<(u8, &'static [i32], f64)> {
+            picks
+                .iter()
+                .filter_map(|(chance, pick)| match pick {
+                    Pick::Tier(tier, slots) => Some((*tier, *slots, *chance)),
+                    Pick::Item(_) => None,
+                })
+                .collect()
+        };
+        // Kage Kami: every Release 7.0 equipment row; the 2012 Incantation stays.
+        assert_eq!(
+            tiers(fauna_private_table(KAGE)),
+            [
+                (3, ABILITIES, 0.1),
+                (4, ABILITIES, 0.05),
+                (3, RINGS, 0.1),
+                (4, RINGS, 0.05),
+                (6, WEAPONS, 0.2),
+                (7, WEAPONS, 0.09),
+                (8, WEAPONS, 0.05),
+                (6, ARMOR, 0.15),
+                (7, ARMOR, 0.08),
+                (8, ARMOR, 0.05),
+            ]
+        );
+        assert!(
+            fauna_private_table(KAGE)
+                .iter()
+                .any(|(c, p)| *c == 0.001 && matches!(p, Pick::Item(0x722)))
+        );
+        assert_eq!(
+            tiers(fauna_private_table(0x1728)),
+            [
+                (8, WEAPONS, 0.02),
+                (7, ARMOR, 0.04),
+                (4, RINGS, 0.005),
+                (3, ABILITIES, 0.025)
+            ]
+        );
+        assert_eq!(
+            tiers(fauna_private_table(0x1729)),
+            [
+                (6, WEAPONS, 0.04),
+                (7, WEAPONS, 0.02),
+                (6, ARMOR, 0.04),
+                (7, ARMOR, 0.02),
+                (4, RINGS, 0.005),
+                (4, ABILITIES, 0.01)
+            ]
+        );
+        // Ruthven gains T9 armour and the Release 7.0 T10 weapon rate; coffins T7 weapons and armour and T9 armour.
+        let boss = tiers(table(BOSS));
+        assert!(boss.contains(&(9, ARMOR, 0.08)) && boss.contains(&(10, WEAPONS, 0.05)));
+        let coffin = tiers(table(COFFIN));
+        for row in [(7, WEAPONS, 0.1), (7, ARMOR, 0.1), (9, ARMOR, 0.03)] {
+            assert!(coffin.contains(&row), "{row:?}");
         }
     }
 }

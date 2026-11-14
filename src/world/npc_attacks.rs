@@ -187,6 +187,14 @@ impl World {
                 age,
             )));
         }
+        if crate::dungeon::manor::ROSTER.contains(&e.kind) {
+            // Ruthven and the Armor Guard keep their state in `stage`, entered at `activated`.
+            return Ok(Some(attacks::manor_schedule(
+                e.kind,
+                e.stage.unwrap_or(0),
+                elapsed,
+            )));
+        }
         if crate::dungeon::jungle::ROSTER.contains(&e.kind) {
             return Ok(Some(self.jungle_schedule(id)?));
         }
@@ -462,13 +470,13 @@ impl World {
                 Aim::Target => {
                     let Some(target) = target.filter(|p| {
                         let distance = pos.distance(*p);
-                        if self.entities[&id].kind == 0x646
+                        (if self.entities[&id].kind == 0x646
                             || self.entities[&id].kind == 0x651 && self.name != "Abyss of Demons"
                         {
                             distance < attack.range
                         } else {
                             distance <= attack.range
-                        }
+                        }) && (!attack.sight || self.clear_line(pos, *p))
                     }) else {
                         continue;
                     };

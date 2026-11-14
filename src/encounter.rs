@@ -565,7 +565,7 @@ pub fn validate(content: &Content, kind: u16) -> Result<()> {
         let last = if kind == crate::dungeon::manor::MINE {
             1
         } else {
-            3
+            5
         };
         for stage in 0..=last {
             for attack in attacks::manor_entry_schedule(kind, stage, 0).attacks {
@@ -574,6 +574,20 @@ pub fn validate(content: &Content, kind: u16) -> Result<()> {
                         content.get(kind)?.projectiles.contains_key(&projectile),
                         "missing Manor entrance projectile {kind:#x}/{projectile}"
                     );
+                }
+            }
+        }
+    } else if crate::dungeon::manor::ROSTER.contains(&kind) {
+        // Every state of Lord Ruthven and the Armor Guard, and every Coffin Creature lid cycle.
+        for stage in 0..=crate::dungeon::manor::ruthven::REFORM {
+            for age in (0..crate::dungeon::manor::CREATURE_CYCLE_MS).step_by(200) {
+                for attack in attacks::manor_schedule(kind, stage, age).attacks {
+                    if let attacks::Action::Shoot { projectile, .. } = attack.action {
+                        ensure!(
+                            content.get(kind)?.projectiles.contains_key(&projectile),
+                            "missing Manor projectile {kind:#x}/{projectile}"
+                        );
+                    }
                 }
             }
         }
