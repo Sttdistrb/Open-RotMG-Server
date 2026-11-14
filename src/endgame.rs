@@ -173,13 +173,14 @@ pub fn profile(kind: u16) -> Option<Profile> {
             350,
             10.,
         ),
-        // One tracked Pet dropped a bubble every 0.3-0.5 s (bBQRbAoRP_g 2012-04-01 t=59.4-60.6).
+        // One tracked Pet dropped a bubble every 0.3-0.5 s (bBQRbAoRP_g 2012-04-01 t=59.4-60.6). It charges at speed 1.5 (7.5 tiles/s), cooldown
+        // 0, range 9 (Release 7.0 server data, early 2013, oryxCastle.xml Oryx Pet).
         0xd84 => (
             Motion::Chase {
-                sight: 10.,
+                sight: 9.,
                 stop: 0.,
             },
-            4.,
+            tiles_per_s(7.5),
             400,
             10.,
         ),
@@ -199,29 +200,17 @@ pub fn profile(kind: u16) -> Option<Profile> {
         ),
         // Elements stand or orbit Oryx per World::finale_movement; they fire from schedules.
         0x1742..=0x1748 | 0x174a..=0x174e => (Motion::Stationary, 0., 200, 25.),
-        // Assassins chase to 1-3 tiles in 2012 footage; "approximately matching the player's speed" (RealmEye rev 1, old wiki).
+        // Assassins and Minions of Oryx move per World::finale_movement (oryx_assassin_motion, oryx_minion_motion).
         0x1741 => (
             Motion::Chase {
                 sight: 15.,
-                stop: 1.5,
-            },
-            tiles_per_s(oryx1::ASSASSIN_SPEED),
-            200,
-            8.,
-        ),
-        // Minions move toward the nearest player and wander when none is visible (2012 footage, LOW).
-        0x1749 => (
-            Motion::Follow {
-                sight: 10.,
                 stop: 3.,
-                idle: tiles_per_s(1.5),
-                duration: 0,
-                cooldown: 0,
             },
-            tiles_per_s(oryx1::MINION_SPEED),
+            tiles_per_s(8.),
             200,
-            10.,
+            9.,
         ),
+        0x1749 => (Motion::Wander, tiles_per_s(3.), 200, 8.),
         0x944 => (Motion::Wander, 2., 2500, 15.),
         0xde0 => (
             Motion::Chase {
@@ -261,11 +250,6 @@ fn fan(index: u8, count: usize, gap: f32, heading: f32) -> Vec<(u8, f32)> {
                 heading + (i as f32 - (count - 1) as f32 / 2.) * gap.to_radians(),
             )
         })
-        .collect()
-}
-fn ring(index: u8, count: usize, heading: f32) -> Vec<(u8, f32)> {
-    (0..count)
-        .map(|i| (index, heading + i as f32 * TAU / count as f32))
         .collect()
 }
 
@@ -394,6 +378,18 @@ pub const GUARDIAN_RUN_MS: u64 = 1500;
 pub const GUARDIAN_RUN_SPEED: f32 = tiles_per_s(10.);
 // Only the chase-fan chases: ≈5-6 tiles/s, trailing the player by 2-5 tiles (never closer than 2.2).
 pub const GUARDIAN_CHASE_SPEED: f32 = tiles_per_s(5.5);
+pub const GUARDIAN_SOLO_MS: u64 = 3_200;
+// sideSpray and superBlast GrenadeToss: 50 damage, radius 2.5 (the Left's side spray 2), at a player within 4.33 tiles, every 0.5 s
+// (Release 7.0 server data, early 2013, oryxCastle.xml).
+pub const GUARDIAN_BOMB_RANGE: f32 = 4.33;
+pub const GUARDIAN_BOMB_MS: u64 = 500;
+pub fn guardian_bomb_radius(kind: u16, block: GuardianBlock) -> f32 {
+    if kind == GUARDIANS[1] && block == GuardianBlock::Side {
+        2.
+    } else {
+        2.5
+    }
+}
 // Four-way pairs: first volley 0.5 s into the block.
 pub const GUARDIAN_SPLIT_MS: u64 = 500;
 // Spin: run to the core (≈1.3 s before the first volley), split to the ring's east (Right) / west (Left) point, the first volley fired during the split.
@@ -433,12 +429,13 @@ impl GuardianDuo {
         if self.joint.is_some() || now < self.next_joint {
             return;
         }
-        // Weighted by how often each joint block appeared in four 2012 fights: spin 8, centre 6, four-way 4, side 4.
-        let block = match rng.gen_range(0..22) {
-            0..8 => GuardianBlock::Spin,
-            8..14 => GuardianBlock::Centre,
-            14..18 => GuardianBlock::Quad,
-            _ => GuardianBlock::Side,
+        // The TaskMaster picks DuoType1 or DuoType2, then one of its two blocks, each 50/50 (Release 7.0 server data, early 2013,
+        // oryxCastle.xml Oryx Guardian TaskMaster duoMode); four 2012 fights showed spin 8, centre 6, four-way 4, side 4 of 22.
+        let block = match rng.gen_range(0..4) {
+            0 => GuardianBlock::Centre,
+            1 => GuardianBlock::Side,
+            2 => GuardianBlock::Spin,
+            _ => GuardianBlock::Quad,
         };
         let length = match block {
             // 27 volleys = 3 turns (HL ≈5.4 s; bB 4.8 s); the orbit stops with the last one.
@@ -477,12 +474,14 @@ impl GuardianDuo {
             }
         });
         if now >= solo.end {
-            // F lasted 1.4-3.9 s and appeared about once per ring-walk gap (9 of ≈28 comet blocks); 1 in 3 every 2-4 s is an estimate.
-            let (block, length) = if solo.block == GuardianBlock::Ring && rng.gen_ratio(1, 3) {
-                (GuardianBlock::Fan, rng.gen_range(2000..=4000))
+            // duoMode/independant: every 3 s block plus the 0.2 s chooseBehavior, wanderAttack 75 % and chargeAttack 25 % (Release 7.0
+            // server data, early 2013, oryxCastle.xml). Footage: F lasted 1.4-3.9 s, in 9 of ≈28 comet blocks.
+            let block = if rng.gen_ratio(1, 4) {
+                GuardianBlock::Fan
             } else {
-                (GuardianBlock::Ring, rng.gen_range(2000..=4000))
+                GuardianBlock::Ring
             };
+            let length = GUARDIAN_SOLO_MS;
             *serial += 1;
             *solo = GuardianClock {
                 block,
@@ -528,24 +527,111 @@ pub const ARMOR_REGEN_HP: i32 = 1350;
 pub const ARMOR_HEAL_MS: u64 = 650;
 // One undamaged armor woke with the player ≈1.3-2.4 tiles away (bBQRbAoRP_g t=150-166, at 60 px per tile); the Japanese wiki: "starts moving when a player approaches or attacks it".
 pub const ARMOR_WAKE_RANGE: f32 = 2.;
+// choose: `random=".45"` → dead, a Haunted Armor that never wakes (Release 7.0 server data, early 2013, oryxCastle.xml).
+pub const ARMOR_INERT_CHANCE: f64 = 0.45;
+pub const ARMOR_INERT: u64 = 4;
+// Insect Commander chill → attack with a player within 4 tiles, for 4 s (Release 7.0 server data, early 2013, oryxCastle.xml).
+pub const COMMANDER_ATTACK_RANGE: f32 = 4.;
+pub const COMMANDER_ATTACK_MS: u64 = 4000;
+// Living Floor: rings with a player within ≈7 tiles (fzgFSFVN8nY 2012-08-10 t=95.00); otherwise Quiet Bombs at a player within 12 tiles
+// (Release 7.0 server data, early 2013, oryxCastle.xml "Target", targeted ObjectToss range 12).
+pub const FLOOR_RING_RANGE: f32 = 7.;
+pub const FLOOR_BOMB_RANGE: f32 = 12.;
+/// One Living Floor ring: CloseTarget Attack1 (aimed, predictive 1) or Attack2 (the fixed ring), 50/50; the next comes 0.8 s (35 %) or
+/// 1.0 s (65 %) later through EyeClosed1/EyeClosed2 (Release 7.0 server data, early 2013, oryxCastle.xml). Footage rings every
+/// ≈0.8-1.0 s (HLraOCBJO94 2012-03-19 t=624-625.2, bBQRbAoRP_g t=318-336).
+#[derive(Clone, Copy, Debug)]
+pub struct FloorRing {
+    pub serial: u64,
+    pub aimed: bool,
+    pub since: u64,
+    pub next: u64,
+}
+/// Oryx Knight (Release 7.0 server data, early 2013, oryxCastle.xml): Part1 cycles Attack1 (5 s), Atk3 (3.5 s) and Attack2 (3 s, Armored)
+/// while a player stays within 5 tiles; otherwise "far" until a player is within 2.5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnightMode {
+    Hold,
+    Attack1,
+    Atk3,
+    Attack2,
+    Far,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct KnightState {
+    pub mode: KnightMode,
+    pub serial: u64,
+    pub since: u64,
+}
+pub const KNIGHT_PETS: usize = 3;
+pub const KNIGHT_PET_MS: u64 = 600;
+impl KnightState {
+    pub fn new(now: u64) -> Self {
+        Self {
+            mode: KnightMode::Hold,
+            serial: 0,
+            since: now,
+        }
+    }
+    /// `distance` to the nearest player; `hit` once it has taken damage. Returns whether the mode changed.
+    pub fn update(&mut self, now: u64, distance: Option<f32>, hit: bool) -> bool {
+        use KnightMode::*;
+        let within = |r: f32| distance.is_some_and(|d| d <= r);
+        let age = now - self.since;
+        let next = match self.mode {
+            // Part0 → Trans → Part1 when hit or a player is within reach (≈3.5 tiles in 2012 footage).
+            Hold if hit || within(3.5) => Attack1,
+            Hold => return false,
+            Far if within(2.5) => Attack1,
+            Far => return false,
+            _ if !within(5.) => Far,
+            Attack1 if age >= 5000 => Atk3,
+            Atk3 if age >= 3500 => Attack2,
+            Attack2 if age >= 3000 => Attack1,
+            _ => return false,
+        };
+        self.mode = next;
+        self.serial += 1;
+        self.since = now;
+        true
+    }
+}
 /// Oryx Brute state: CHARGE one or two 2.5 s dashes, RING 1.3-6.6 s (bBQRbAoRP_g 2012-04-01: Rush 4.3, 2.5, ≥2.3, ≥2.2 s; gaps 2.2, 1.3, ≥7 s).
+/// Below 35 % it switches to Part2 for good: continuous AttackOne (3 s of denser Rush while charging at 8.25 tiles/s, 1 s pause), no
+/// rings, Eye Warriors topped up to 3 every 0.5 s (Release 7.0 server data, early 2013, oryxCastle.xml Oryx Brute).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BruteState {
     pub charge: bool,
+    pub part2: bool,
     pub serial: u64,
     pub since: u64,
     pub until: u64,
 }
+pub const BRUTE_PART2_HP: f32 = 0.35;
+pub const BRUTE_PART2_CYCLE_MS: u64 = 4000;
+pub const BRUTE_PART2_CHARGE_MS: u64 = 3000;
+pub const BRUTE_PART2_SPEED: f32 = 8.25;
+pub const BRUTE_PART2_WARRIORS: usize = 3;
 impl BruteState {
     pub fn new(now: u64, rng: &mut impl rand::Rng) -> Self {
         Self {
             charge: false,
+            part2: false,
             serial: 0,
             since: now,
             until: now + rng.gen_range(1300..=6600),
         }
     }
-    pub fn update(&mut self, now: u64, rng: &mut impl rand::Rng) -> bool {
+    /// `low`: below 35 % health.
+    pub fn update(&mut self, now: u64, low: bool, rng: &mut impl rand::Rng) -> bool {
+        if low && !self.part2 {
+            self.part2 = true;
+            self.charge = true;
+            self.serial += 1;
+            self.since = now;
+            self.until = u64::MAX;
+            return true;
+        }
         if now < self.until {
             return false;
         }
@@ -669,22 +755,12 @@ pub fn attacks(kind: u16, hp: i32, max_hp: i32, heading: f32, elapsed: u64) -> V
     }
     match kind {
         0x669 | 0x67e..=0x682 | 0xd84 | 0xde2 | 0xdf2 => vec![(0, heading)],
-        // 18 Quiet shots before the 2017-06-20 note "Projectile Amount: 18 -> 15": https://www.realmeye.com/wiki/release-history-2017
-        0xd87 => ring(0, 18, 0.),
         0x67d if elapsed % 10_000 < 5000 => fan(10, 3, 10., heading),
         0x67d => (0..4).map(|index| (index, heading)).collect(),
         0xd70 | 0xd71 | 0xd7a | 0xd7d | 0xde1 | 0xde3 | 0xde5 | 0xdf1 => vec![],
-        // Guardians, their sword, Insect Minions and the Brute fire from stateful schedules (World::npc_attack_schedule).
+        // Guardians, their sword, Insect Minions, the Brute, Knights, Eye Warriors and Living Floors fire from stateful schedules
+        // (World::npc_attack_schedule).
         0xd78 | 0xd79 | 0xd7c | 0xd80 | 0xd82 => vec![],
-        0xd7f => vec![(0, heading)],
-        0xd81 => {
-            if elapsed % 1000 < 500 {
-                // Ring of 8 Swipes 45° apart (bBQRbAoRP_g 2012-04-01 t=51.6, 120.6); the cadence is reconstruction.
-                ring(0, 8, heading)
-            } else {
-                vec![(1, heading)]
-            }
-        }
         ORYX2 => oryx2_attacks(
             if hp <= max_hp / 5 {
                 OryxPhase::Rage
@@ -711,10 +787,9 @@ pub fn validate_kind(content: &Content, kind: u16) -> Result<()> {
     );
     if kind == ORYX {
         for phase in oryx1::PHASES {
-            for hp in [object.hp, oryx1::LOW_HP - 1] {
+            for long in [false, true] {
                 for age in (0..45_000).step_by(100) {
-                    let schedule =
-                        crate::encounter::attacks::oryx1_schedule(phase, 1, age, hp, false);
+                    let schedule = crate::encounter::attacks::oryx1_schedule(phase, 1, age, long);
                     for (index, angle) in schedule.snapshot(0.) {
                         ensure!(
                             angle.is_finite() && object.projectiles.contains_key(&index),
@@ -799,14 +874,16 @@ pub fn summons(kind: u16) -> &'static [Wave] {
             radius: 1.,
             lifetime: u64::MAX,
         }],
-        // Counts are maxima; the world draws 8-15 every 3 s and 3-5 every 7 s from the 2012 wiki: https://web.archive.org/web/20120528162631id_/http://forums.wildshadow.com/wiki/realm-mad-god/oryxs-castle-and-chamber
+        // MakeMinions maxChildren 12, cooldown 0.5, starting with 12 (Release 7.0 server data, early 2013, oryxCastle.xml; the 2012 wiki says
+        // 8-15 every 3 s: https://web.archive.org/web/20120528162631id_/http://forums.wildshadow.com/wiki/realm-mad-god/oryxs-castle-and-chamber).
         // About 11-12 minions stood around one Commander before contact, and new ones appear on its sprite (bBQRbAoRP_g 2012-04-01 t=24.2, 294-298).
         0xd7f => &[Wave {
             kind: 0xd80,
-            count: 15,
+            count: 12,
             radius: 0.5,
             lifetime: 60_000,
         }],
+        // Counts are maxima; the world draws 3-5 every 7 s from the 2012 wiki (Part2: 3 every 0.5 s).
         // New Eye Warriors appear on the Brute's own sprite (bBQRbAoRP_g 2012-04-01 t=47.9-48.3, 102.7).
         0xd82 => &[Wave {
             kind: 0xd81,
@@ -927,7 +1004,20 @@ pub(crate) fn loot(kind: u16) -> &'static [(f64, crate::loot::Pick)] {
             (0.05, Tier(13, ARMOR)),
             (0.06, Tier(5, RINGS)),
         ],
-        0x1749 => &[(0.2, Tier(7, WEAPONS)), (0.03, Item(0xa22))],
+        // Minion of Oryx and Assassin of Oryx: Release 7.0 server data (early 2013), oryxChamber.xml SoulboundLoot.
+        0x1749 => &[
+            (0.03, Tier(7, WEAPONS)),
+            (0.03, Tier(7, ARMOR)),
+            (0.04, Tier(3, ABILITIES)),
+            (0.004, Tier(3, RINGS)),
+        ],
+        0x1741 => &[
+            (0.02, Tier(7, WEAPONS)),
+            (0.01, Tier(8, WEAPONS)),
+            (0.02, Tier(7, ARMOR)),
+            (0.03, Tier(3, ABILITIES)),
+            (0.004, Tier(3, RINGS)),
+        ],
         // Compiled Kithio keeps these shared equipment pools separate from boss/chest loot: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/logic/db/BehaviorDb.RedDemon.cs#L44-L85
         0x669 => &[(0.02, Item(0xa05)), (0.02, Item(0xa9a)), (0.02, Item(0xa1c))],
         0x66a => &[(0.03, Item(0xa1c))],
@@ -949,7 +1039,7 @@ pub(crate) fn loot(kind: u16) -> &'static [(f64, crate::loot::Pick)] {
         | 0xd80
         | 0xd86
         | 0xd87
-        | 0x1741..=0x1748
+        | 0x1742..=0x1748
         | 0x174a..=0x174e
         | 0xde1..=0xde4
         // A 2012 player reports the barrels empty: https://web.archive.org/web/20130627235632/http://gaming.stackexchange.com/questions/92083/where-is-the-wine

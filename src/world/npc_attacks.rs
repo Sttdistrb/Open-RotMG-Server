@@ -252,7 +252,10 @@ impl World {
             return Ok(Some(attacks::oryx2_schedule(phase, age)));
         }
         if e.kind == 0xd7e {
-            let stage = e.stage.unwrap_or(0);
+            let stage = match e.stage.unwrap_or(0) {
+                crate::endgame::ARMOR_INERT => 0,
+                stage => stage,
+            };
             let age = if stage == 2 {
                 self.now
                     - e.reaction_until
@@ -261,7 +264,14 @@ impl World {
             } else {
                 elapsed
             };
-            return Ok(Some(attacks::armor_schedule(stage, age)));
+            let mut schedule = attacks::armor_schedule(stage, age);
+            // Its swords are only in "close" (part1/part3).
+            if self.finale.armor_far.contains(&id) {
+                for attack in &mut schedule.attacks {
+                    attack.enabled = false;
+                }
+            }
+            return Ok(Some(schedule));
         }
         if crate::endgame::GUARDIANS.contains(&e.kind) {
             return Ok(Some(match self.finale.guardian_clock(id) {
@@ -289,9 +299,37 @@ impl World {
                 .context("activated Oryx Brute state missing")?;
             return Ok(Some(attacks::brute_schedule(
                 brute.charge,
+                brute.part2,
                 brute.serial,
                 self.now - brute.since,
             )));
+        }
+        if e.kind == 0xd83
+            && let Some(knight) = self.finale.knights.get(&id)
+        {
+            return Ok(Some(attacks::knight_schedule(
+                knight.mode,
+                knight.serial,
+                self.now - knight.since,
+            )));
+        }
+        if e.kind == 0xd81 {
+            return Ok(Some(attacks::eye_warrior_schedule(
+                self.now < e.reaction_until,
+                elapsed,
+            )));
+        }
+        if e.kind == 0xd87 {
+            return Ok(Some(match self.finale.floor(id) {
+                Some(ring) => {
+                    attacks::floor_schedule(ring.aimed, ring.serial, self.now - ring.since)
+                }
+                None => Schedule {
+                    state: 0,
+                    age: 0,
+                    attacks: vec![],
+                },
+            }));
         }
         if e.kind == ORYX {
             let brain = self
@@ -303,19 +341,29 @@ impl World {
                 brain.phase(),
                 brain.serial(),
                 brain.age(self.now),
-                e.hp,
-                brain.lead_in(self.now),
+                brain.long(),
             )));
         }
-        if matches!(e.kind, 0x174a..=0x174e) {
-            // Artifact flames fly outward from Oryx, not at players (ZdjeB9t-n5w 2012-06-28 t=6.65-10.5): aim along the orbit's own angle.
-            let mut schedule = attacks::oryx1_summon_schedule(e.kind, elapsed);
-            for attack in &mut schedule.attacks {
-                if matches!(attack.aim, Aim::Target) {
-                    attack.aim = Aim::Fixed(e.phase);
-                }
-            }
-            return Ok(Some(schedule));
+        if e.kind == 0x1741 {
+            return Ok(Some(match self.finale.assassins.get(&id) {
+                Some(state) => Schedule {
+                    state: state.serial,
+                    age: self.now - state.since,
+                    attacks: attacks::assassin_schedule(state.mode, state.last),
+                },
+                None => Schedule {
+                    state: u64::MAX,
+                    age: 0,
+                    attacks: vec![],
+                },
+            }));
+        }
+        if matches!(e.kind, 0x1743 | 0x1744 | 0x1746) && e.stage == Some(super::oryx1::FINAL_STAGE)
+        {
+            return Ok(Some(attacks::oryx1_final_schedule(
+                e.kind,
+                self.now - e.reaction_until,
+            )));
         }
         let mut schedule = match attacks::schedule(e.kind, e.hp, elapsed) {
             Some(schedule) => Some(schedule),

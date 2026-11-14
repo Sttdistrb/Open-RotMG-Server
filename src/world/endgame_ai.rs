@@ -28,6 +28,10 @@ pub(super) struct Actors {
     pub(super) bosses: BTreeMap<i32, BossBrain>,
     pub(super) oryx: BTreeMap<i32, finale::oryx1::Brain>,
     pub(super) tosses: Vec<Toss>,
+    pub(super) assassins: BTreeMap<i32, finale::oryx1::Assassin>,
+    pub(super) armor_far: BTreeSet<i32>,
+    pub(super) knights: BTreeMap<i32, finale::KnightState>,
+    floors: BTreeMap<i32, finale::FloorRing>,
     guardians: BTreeMap<i32, GuardianBrain>,
     guardians_wake: Option<u64>,
     duo: Option<GuardianDuo>,
@@ -41,6 +45,9 @@ impl Actors {
     }
     pub(super) fn brute(&self, id: i32) -> Option<BruteState> {
         self.brutes.get(&id).copied()
+    }
+    pub(super) fn floor(&self, id: i32) -> Option<finale::FloorRing> {
+        self.floors.get(&id).copied()
     }
 }
 
@@ -75,8 +82,30 @@ impl World {
         Ok(())
     }
     fn armor_mechanics(&mut self, id: i32, target: Option<Pos>) -> Result<()> {
+        if self.entities[&id].stage.is_none() {
+            // choose: 45 % of armors go "dead" and never wake (Release 7.0 server data, early 2013, oryxCastle.xml Oryx Suit of Armor). A
+            // dormant armor is only simulated once a player is within reach or it is hit, so the roll falls then.
+            let inert = self.rng.gen_bool(finale::ARMOR_INERT_CHANCE);
+            self.entities.get_mut(&id).unwrap().stage =
+                Some(if inert { finale::ARMOR_INERT } else { 0 });
+        }
         let e = &self.entities[&id];
         let old = e.stage.unwrap_or(0);
+        if old == finale::ARMOR_INERT {
+            return Ok(());
+        }
+        // part1/part3 "far": with no player within 5 tiles (6 after the regen) it charges at 11 tiles/s and holds its swords until a
+        // player is within 3.
+        let distance = target.map(|t| e.pos.distance(t));
+        if matches!(old, 1 | 3) {
+            let leave = if old == 1 { 5. } else { 6. };
+            if distance.is_none_or(|d| d > leave) {
+                self.finale.armor_far.insert(id);
+            } else if distance.is_some_and(|d| d <= 3.) {
+                self.finale.armor_far.remove(&id);
+            }
+        }
+        let e = &self.entities[&id];
         let mut stage = old;
         if old == 0
             && (e.hp < self.content.objects[&e.kind].hp
@@ -86,6 +115,7 @@ impl World {
         }
         if old == 1 && e.hp <= finale::ARMOR_REGEN_HP {
             stage = 2;
+            self.finale.armor_far.remove(&id);
         }
         if old == 2 && self.now >= e.reaction_until {
             stage = 3;
@@ -118,6 +148,44 @@ impl World {
         if stage == 2 && self.now >= e.next_aux {
             self.entities.get_mut(&id).unwrap().next_aux = self.now + finale::ARMOR_HEAL_MS;
             self.heal_enemy(id, id, 200)?;
+        }
+        Ok(())
+    }
+    /// Oryx Knight Part1: Attack1, Atk3 and Attack2 while a player stays within 5 tiles; Attack2 is Armored and makes up to 3 Pets, one
+    /// per 0.6 s (Release 7.0 server data, early 2013, oryxCastle.xml).
+    fn knight_mechanics(&mut self, id: i32, target: Option<Pos>) -> Result<()> {
+        let now = self.now;
+        let e = &self.entities[&id];
+        let distance = target.map(|t| e.pos.distance(t));
+        let hit = !e.damage.is_empty();
+        let knight = self
+            .finale
+            .knights
+            .entry(id)
+            .or_insert_with(|| finale::KnightState::new(now));
+        if knight.update(now, distance, hit) {
+            tracing::debug!(entity = id, mode = ?knight.mode, "Oryx Knight state entered");
+        }
+        let attack2 = knight.mode == finale::KnightMode::Attack2;
+        let e = self.entities.get_mut(&id).unwrap();
+        e.condition &= !condition::bit(condition::ARMORED);
+        if attack2 {
+            e.condition |= condition::bit(condition::ARMORED);
+        }
+        if attack2 && now >= e.next_aux {
+            e.next_aux = now + finale::KNIGHT_PET_MS;
+            let current = self.summoned_children(id, 0xd84).count();
+            if current < finale::KNIGHT_PETS {
+                self.finale_wave(
+                    id,
+                    finale::Wave {
+                        kind: 0xd84,
+                        count: current + 1,
+                        radius: 1.,
+                        lifetime: u64::MAX,
+                    },
+                )?;
+            }
         }
         Ok(())
     }
@@ -210,21 +278,23 @@ impl World {
                 mode = Some(current);
                 // Red bombs at a nearby player: every 0.5-0.8 s in the side block (5ZRsiTUcKts t=116.1-117.4, 139.5; bBQRbAoRP_g t=393.0-394.5), landing
                 // at or near the player; once seen from the core (bBQRbAoRP_g t=381.5-383.5). ≈50 damage from a "-7" on a DEF 44 Rogue (LOW-MED).
-                // The 6.5-tile trigger and the slower centre cadence are estimates.
-                let bombs = match clock.block {
-                    GuardianBlock::Side => Some(500..=800),
-                    GuardianBlock::Centre => Some(1500..=2500),
-                    _ => None,
-                };
+                // Both blocks toss at a player within 4.33 tiles every 0.5 s (Release 7.0 server data, early 2013, oryxCastle.xml sideSpray
+                // and superBlast GrenadeToss).
                 if matches!(current, GuardianMode::Active | GuardianMode::Returning)
-                    && let Some(cadence) = bombs
+                    && matches!(clock.block, GuardianBlock::Side | GuardianBlock::Centre)
                     && self.now >= clock.start + GUARDIAN_RUN_MS
                     && self.now >= self.entities[&id].next_aux
-                    && let Some(player) = target.filter(|t| pos.distance(*t) <= 6.5)
+                    && let Some(player) =
+                        target.filter(|t| pos.distance(*t) <= finale::GUARDIAN_BOMB_RANGE)
                 {
-                    self.throw_grenade(id, player, 1.3, 50)?;
+                    self.throw_grenade(
+                        id,
+                        player,
+                        finale::guardian_bomb_radius(kind, clock.block),
+                        50,
+                    )?;
                     self.entities.get_mut(&id).unwrap().next_aux =
-                        self.now + self.rng.gen_range(cadence);
+                        self.now + finale::GUARDIAN_BOMB_MS;
                 }
             }
             let active = matches!(mode, Some(GuardianMode::Active | GuardianMode::Returning));
@@ -282,12 +352,28 @@ impl World {
             }
             return Ok(());
         }
+        if kind == 0xd7f {
+            // chill → attack while a player is within 4 tiles: a 4 s order that turns its minions red (AltTexture 1) with Sting Status
+            // rings, then back to chill and gold (Release 7.0 server data, early 2013, oryxCastle.xml Oryx Insect Commander). Footage shows
+            // the swarm switch gold → red → gold (bBQRbAoRP_g 2012-04-01 t=16.73-16.77, ≈25.1, 299.3).
+            let now = self.now;
+            let close = target.is_some_and(|t| pos.distance(t) <= finale::COMMANDER_ATTACK_RANGE);
+            let e = self.entities.get_mut(&id).unwrap();
+            match e.stage {
+                Some(1) if now < e.reaction_until => {}
+                _ if close => {
+                    e.stage = Some(1);
+                    e.reaction_until = now + finale::COMMANDER_ATTACK_MS;
+                }
+                Some(_) => e.stage = Some(0),
+                None => {}
+            }
+        }
         if kind == 0xd80 {
-            // Gold (AltTexture 2) until its Commander is hit, then red with Sting Status rings (bBQRbAoRP_g 2012-04-01 t=16.73-16.77, ≈25.1, 299.3).
-            let red = self.entities[&id].stage == Some(1)
-                || (*self.entities[&id].parent)
-                    .and_then(|commander| self.entities.get(&commander))
-                    .is_some_and(|commander| !commander.damage.is_empty());
+            // Gold (AltTexture 2) under the Commander's chill order, red under its attack order.
+            let red = (*self.entities[&id].parent)
+                .and_then(|commander| self.entities.get(&commander))
+                .is_some_and(|commander| commander.stage == Some(1));
             let e = self.entities.get_mut(&id).unwrap();
             if e.stage != Some(u64::from(red)) {
                 e.stage = Some(u64::from(red));
@@ -297,18 +383,56 @@ impl World {
         }
         if kind == 0xd82 {
             let now = self.now;
+            let low = (hp as f32) < self.content.objects[&kind].hp as f32 * finale::BRUTE_PART2_HP;
             let brute = self
                 .finale
                 .brutes
                 .entry(id)
                 .or_insert_with(|| BruteState::new(now, &mut self.rng));
-            if brute.update(now, &mut self.rng) {
+            if brute.update(now, low, &mut self.rng) {
                 tracing::debug!(
                     entity = id,
                     charge = brute.charge,
+                    part2 = brute.part2,
                     "Oryx Brute state entered"
                 );
             }
+            // Armored through Part1's Attack1, its Rush (Release 7.0 server data, early 2013, oryxCastle.xml).
+            let armored = brute.charge && !brute.part2;
+            let e = self.entities.get_mut(&id).unwrap();
+            e.condition &= !condition::bit(condition::ARMORED);
+            if armored {
+                e.condition |= condition::bit(condition::ARMORED);
+            }
+        }
+        if kind == 0xd81 {
+            // part1: "search" until a player is within 2 tiles, then "buzz" with AttackOne for 5 s (Release 7.0 server data, early 2013,
+            // oryxCastle.xml Oryx Eye Warrior).
+            let e = self.entities.get_mut(&id).unwrap();
+            if self.now >= e.reaction_until && target.is_some_and(|t| pos.distance(t) <= 2.) {
+                e.reaction_until = self.now + 5000;
+            }
+        }
+        if kind == 0xd87 {
+            let now = self.now;
+            let close = target.is_some_and(|t| pos.distance(t) <= finale::FLOOR_RING_RANGE);
+            let ring = self.finale.floors.get(&id).copied();
+            if close && ring.is_none_or(|r| now >= r.next) {
+                let aimed = self.rng.gen_bool(0.5);
+                let next = now + if self.rng.gen_bool(0.35) { 800 } else { 1000 };
+                self.finale.floors.insert(
+                    id,
+                    finale::FloorRing {
+                        serial: ring.map_or(1, |r| r.serial + 1),
+                        aimed,
+                        since: now,
+                        next,
+                    },
+                );
+            }
+        }
+        if kind == 0xd83 {
+            return self.knight_mechanics(id, target);
         }
         if kind == 0xd7e {
             return self.armor_mechanics(id, target);
@@ -359,16 +483,39 @@ impl World {
             }
             self.finale.bosses.insert(id, brain);
         }
-        if kind == 0xde4 || finale::oryx1::shielded(kind) {
+        if kind == 0x1741 {
+            // Assassin of Oryx: its own state machine; AllIn's "final" tag switches it to FinalShowdown.
+            let last = (*self.entities[&id].parent)
+                .and_then(|oryx| self.finale.oryx.get(&oryx))
+                .is_some_and(|brain| brain.phase() == finale::oryx1::Phase::Rage);
+            let now = self.now;
+            self.finale
+                .assassins
+                .entry(id)
+                .or_insert_with(|| finale::oryx1::Assassin::new(now))
+                .update(now, last, &mut self.rng);
+        }
+        if matches!(kind, 0x174a..=0x174d) {
+            // Guardian Elements grow to 230 % while shielding and shrink back (ChangeSize rate ±11).
+            let e = self.entities.get_mut(&id).unwrap();
+            e.size = finale::oryx1::guardian_size(self.now - e.activated.unwrap_or(self.now));
+        }
+        if kind == 0xde4 || finale::oryx1::shielded_summon(kind) {
             self.entities.get_mut(&id).unwrap().condition |=
                 condition::bit(condition::INVULNERABLE);
         }
         if self.now < self.entities[&id].next_aux {
             return Ok(());
         }
+        let part2 = kind == 0xd82 && self.finale.brute(id).is_some_and(|b| b.part2);
+        let first = self.entities[&id].next_aux == 0;
         let gap = match kind {
             0xde2 | 0xdf1 => 1000,
-            0xd7f => 3000,
+            // MakeMinions cooldowns: Armor Spawner 1 s; Insect Commander 0.5 s; the Brute's Part2 0.5 s (Release 7.0 server data, early
+            // 2013, oryxCastle.xml).
+            0xd7d => 1000,
+            0xd7f => 500,
+            0xd82 if part2 => 500,
             0xd82 => 7000,
             // Per tower: footage HLraOCBJO94 t=613-617 shows throws every 0.4-1.2 s from two towers in view.
             // Each floor threw every ≈1.2-2.2 s (bBQRbAoRP_g 2012-04-01 t=244-289, HLraOCBJO94 t=613-617).
@@ -377,16 +524,27 @@ impl World {
         };
         self.entities.get_mut(&id).unwrap().next_aux = self.now + gap;
         for wave in finale::summons(kind) {
+            let current = self.summoned_children(id, wave.kind).count();
             let count = match kind {
-                0xd7f => self.rng.gen_range(8..=15),
+                // The Commander starts with its 12 minions, then makes one per 0.5 s while it has fewer than 12.
+                0xd7f if first => wave.count,
+                0xd7f => (current + 1).min(wave.count),
+                // Part2 tops the Eye Warriors up to 3, one per 0.5 s.
+                0xd82 if part2 => (current + 1).min(finale::BRUTE_PART2_WARRIORS),
                 0xd82 => self.rng.gen_range(3..=5),
                 _ => wave.count,
             };
             self.finale_wave(id, finale::Wave { count, ..*wave })?;
         }
         match kind {
-            // Quiet Bombs land and rest ≈1 s (HLraOCBJO94 t=616.2-617.0); the 10-tile reach is from a later comparator (2012 wiki: "very long reach"): https://github.com/ossimc82/fabiano-swagger-of-doom/blob/6fd20aad4a7905b13f25389c68368a942a2b68cb/wServer/logic/db/BehaviorDb.OryxCastle.cs#L303-L320
-            0xd87 if target.is_some_and(|p| pos.distance(p) <= 10.) => {
+            // Quiet Bombs land and rest ≈1 s (HLraOCBJO94 t=616.2-617.0). Target: a player within 12 tiles, beyond the close-ring trigger
+            // (Release 7.0 server data, early 2013, oryxCastle.xml Oryx's Living Floor "Target"; 2012 wiki: "very long reach").
+            0xd87
+                if target.is_some_and(|p| {
+                    (finale::FLOOR_RING_RANGE..=finale::FLOOR_BOMB_RANGE).contains(&pos.distance(p))
+                        && pos.distance(p) > finale::FLOOR_RING_RANGE
+                }) =>
+            {
                 self.manor_toss(id, 0xd86, target.unwrap(), 850)?
             }
             ORYX2 if self.finale.bosses[&id].phase() == Some(OryxPhase::Rage) => self.finale_wave(
@@ -588,6 +746,19 @@ impl World {
                 return Ok(self.guardian_motion(id, clock, core));
             }
             0xd7e if !matches!(e.stage, Some(1 | 3)) => return Ok((Motion::Stationary, 0.)),
+            // far: Charge at speed 2.25 (11.25 tiles/s), range 10, default 3 s cooldown (Release 7.0 server data, early 2013, oryxCastle.xml).
+            0xd7e if self.finale.armor_far.contains(&id) => {
+                return Ok((
+                    Motion::Charge {
+                        sight: 10.,
+                        cooldown: 3000,
+                        delay: 0,
+                        stop: 0.5,
+                        idle: 0.,
+                    },
+                    finale::tiles_per_s(11.25),
+                ));
+            }
             0xd7e => {
                 return Ok((
                     Motion::Follow {
@@ -606,6 +777,24 @@ impl World {
                 let Some(brute) = self.finale.brute(id) else {
                     return Ok((Motion::Stationary, 0.));
                 };
+                if brute.part2 {
+                    // Part2: Charge at speed 1.65 (8.25 tiles/s), cooldown 0, range 8, for 3 s of every 4 s.
+                    return Ok(
+                        if (self.now - brute.since) % finale::BRUTE_PART2_CYCLE_MS
+                            < finale::BRUTE_PART2_CHARGE_MS
+                        {
+                            (
+                                Motion::Chase {
+                                    sight: 8.,
+                                    stop: 0.5,
+                                },
+                                finale::tiles_per_s(finale::BRUTE_PART2_SPEED),
+                            )
+                        } else {
+                            (Motion::Stationary, 0.)
+                        },
+                    );
+                }
                 let dash = (self.now - brute.since) % 2500 < 450;
                 return Ok(match (brute.charge, dash) {
                     (true, true) => (
@@ -634,6 +823,60 @@ impl World {
             0x1742..=0x1747 | 0x174a..=0x174e if e.orbit.is_some() => {
                 return Ok(self.oryx_orbit(id));
             }
+            // Knight Atk3: KeepDistance 3 tiles at 6 tiles/s within 7; Attack2: Wander at 1 tile/s (Release 7.0 server data, early 2013,
+            // oryxCastle.xml). Attack1 and far keep the 2012 lunge.
+            0xd83 => match self.finale.knights.get(&id).map(|k| k.mode) {
+                Some(finale::KnightMode::Atk3) => {
+                    return Ok((
+                        Motion::Maintain {
+                            sight: 7.,
+                            distance: 3.,
+                        },
+                        finale::tiles_per_s(6.),
+                    ));
+                }
+                Some(finale::KnightMode::Attack2) => {
+                    return Ok((Motion::Wander, finale::tiles_per_s(1.)));
+                }
+                _ => {}
+            },
+            // Insect Minions follow their Commander's orders (FollowOrders in the movement bucket): chill, Charge at 15 tiles/s (cooldown
+            // 1.5 s, range 8); attack, Circle a player within 6 tiles at 2 tiles and 10 tiles/s (Release 7.0 server data, early 2013,
+            // oryxCastle.xml).
+            0xd80 => {
+                let red = (*e.parent)
+                    .and_then(|commander| self.entities.get(&commander))
+                    .is_some_and(|commander| commander.stage == Some(1));
+                if !red {
+                    return Ok((
+                        Motion::Charge {
+                            sight: 8.,
+                            cooldown: 1500,
+                            delay: 0,
+                            stop: 0.5,
+                            idle: 0.,
+                        },
+                        finale::tiles_per_s(15.),
+                    ));
+                }
+                let close = self
+                    .players
+                    .values()
+                    .any(|p| p.character.alive && p.pos.distance(e.pos) <= 6.);
+                return Ok(if close {
+                    (
+                        Motion::Orbit {
+                            anchor: Anchor::Player,
+                            radius: 2.,
+                        },
+                        finale::tiles_per_s(10.),
+                    )
+                } else {
+                    (Motion::Stationary, 0.)
+                });
+            }
+            0x1741 => return Ok(self.oryx_assassin_motion(id)),
+            0x1749 => return Ok(self.oryx_minion_motion(id)),
             0x944 => {
                 if let Some((_, anchor)) = self
                     .escort_anchor(id, ORYX2)?
@@ -851,6 +1094,10 @@ impl World {
             );
         }
         self.finale.bosses.remove(&defeated.id);
+        self.finale.assassins.remove(&defeated.id);
+        self.finale.armor_far.remove(&defeated.id);
+        self.finale.knights.remove(&defeated.id);
+        self.finale.floors.remove(&defeated.id);
         self.finale.guardians.remove(&defeated.id);
         self.finale.brutes.remove(&defeated.id);
         self.finale.moves.remove(&defeated.id);
@@ -1262,28 +1509,137 @@ mod castle_tests {
         assert!(!crate::loot::private(0xd7f));
     }
 
-    #[test]
-    fn brute_rings_twelve_crescents_then_twelve_lines() {
-        use crate::encounter::attacks::brute_schedule;
-        let first = brute_schedule(false, 0, 1500).snapshot(0.);
-        assert_eq!(first.len(), 12);
-        assert!(first.iter().all(|s| s.0 == 2));
-        let second = brute_schedule(false, 0, 1920).snapshot(0.);
-        assert_eq!(second.len(), 12);
-        assert!(second.iter().all(|s| s.0 == 1));
-        assert!(brute_schedule(false, 0, 1700).snapshot(0.).is_empty());
-        let rush = brute_schedule(true, 1, 450).snapshot(0.);
-        assert!(rush.len() == 3 && rush.iter().all(|s| s.0 == 0));
+    fn degrees(shots: &[(u8, f32)]) -> Vec<i32> {
+        let mut out: Vec<i32> = shots
+            .iter()
+            .map(|s| s.1.to_degrees().rem_euclid(360.).round() as i32 % 360)
+            .collect();
+        out.sort();
+        out
+    }
+    /// A walkable tile `distance` tiles from `from`.
+    fn walkable_near(world: &World, from: Pos, distance: f32) -> Pos {
+        (0..72)
+            .map(|k| {
+                let angle = (k * 5) as f32 * std::f32::consts::PI / 180.;
+                Pos {
+                    x: (from.x + distance * angle.cos()).floor() + 0.5,
+                    y: (from.y + distance * angle.sin()).floor() + 0.5,
+                }
+            })
+            .find(|p| world.walkable(*p) && (p.distance(from) - distance).abs() < 1.)
+            .expect("no walkable tile at that distance")
     }
 
     #[test]
-    fn insect_minions_ring_six_and_add_status_rings_when_red() {
-        use crate::encounter::attacks::insect_schedule;
+    fn brute_rings_blasts_then_turned_lines_and_rushes_harder_below_35_percent() {
+        use crate::encounter::attacks::brute_schedule;
+        let first = brute_schedule(false, false, 0, 1500).snapshot(0.);
+        assert!(first.iter().all(|s| s.0 == 2));
+        assert_eq!(degrees(&first), (0..12).map(|k| k * 30).collect::<Vec<_>>());
+        // The Lines are turned 15° from the Blasts.
+        let second = brute_schedule(false, false, 0, 1920).snapshot(0.);
+        assert!(second.iter().all(|s| s.0 == 1));
+        assert_eq!(
+            degrees(&second),
+            (0..12).map(|k| 15 + k * 30).collect::<Vec<_>>()
+        );
+        assert!(
+            brute_schedule(false, false, 0, 1700)
+                .snapshot(0.)
+                .is_empty()
+        );
+        // Rush: at the player and ±30°.
+        let rush = brute_schedule(true, false, 1, 450).snapshot(0.);
+        assert!(rush.iter().all(|s| s.0 == 0));
+        assert_eq!(degrees(&rush), vec![0, 30, 330]);
+        // Part2: 0°, ±30° and ±40° every 0.2 s from 0.4 s of each 4 s cycle, nothing in its last second.
+        let part2 = |age| brute_schedule(true, true, 2, age).snapshot(0.);
+        assert_eq!(degrees(&part2(400)), vec![0, 30, 40, 320, 330]);
+        assert_eq!(part2(2_800).len(), 5);
+        assert!(part2(3_200).is_empty());
+        assert_eq!(part2(4_400).len(), 5);
+    }
+
+    #[test]
+    fn brute_is_armored_while_rushing_and_turns_to_part2_below_35_percent() {
+        let (mut world, player) = castle();
+        let at = world.players[&player].pos;
+        let brute = world
+            .spawn_entity(0xd82, walkable_near(&world, at, 4.), vec![])
+            .unwrap();
+        let armored = |world: &World| flags(world, brute) & condition::bit(condition::ARMORED) != 0;
+        let (mut charged, mut ringed) = (false, false);
+        for _ in 0..600 {
+            world.step();
+            let state = world.finale.brute(brute).unwrap();
+            assert_eq!(armored(&world), state.charge);
+            charged |= state.charge;
+            ringed |= !state.charge;
+        }
+        assert!(charged && ringed);
+        world.entities.get_mut(&brute).unwrap().hp = 2_000;
+        run(&mut world, 1_000);
+        let state = world.finale.brute(brute).unwrap();
+        assert!(state.part2 && state.charge && !armored(&world));
+    }
+
+    #[test]
+    fn insect_minions_ring_six_around_the_aim_and_add_status_rings_when_red() {
+        use crate::encounter::attacks::{commander_attacks, insect_schedule};
+        // A targeted 6-ring is centred on the aim, so no spoke points at the player.
         let gold = insect_schedule(false, 0).snapshot(0.);
-        assert_eq!(gold.iter().filter(|s| s.0 == 0).count(), 7);
-        assert_eq!(insect_schedule(false, 750).snapshot(0.).len(), 1);
-        let red = insect_schedule(true, 750).snapshot(0.);
-        assert!(red.len() == 7 && red.iter().filter(|s| s.0 == 1).count() == 6);
+        assert!(gold.iter().all(|s| s.0 == 0));
+        assert_eq!(degrees(&gold), vec![30, 90, 150, 210, 270, 330]);
+        assert!(insect_schedule(false, 600).snapshot(0.).is_empty());
+        assert_eq!(insect_schedule(true, 0).snapshot(0.).len(), 12);
+        let red = insect_schedule(true, 500).snapshot(0.);
+        assert!(red.len() == 6 && red.iter().all(|s| s.0 == 1));
+        let schedule = insect_schedule(true, 0);
+        assert!(schedule.attacks.iter().all(|a| a.range == 1.8));
+        // The Commander fires nothing itself; it lobs an 80-damage grenade (radius 3) within 5 tiles every 1.2 s.
+        let [grenade] = commander_attacks().try_into().unwrap();
+        let crate::encounter::attacks::Action::Grenade { radius, damage } = grenade.action else {
+            panic!("the Commander throws grenades")
+        };
+        assert!(radius == 3. && damage == 80);
+        assert!(grenade.range == 5. && grenade.interval == Some(1200));
+    }
+
+    #[test]
+    fn insect_commander_starts_with_twelve_and_reddens_its_swarm_near_players() {
+        let (mut world, player) = castle();
+        let at = world.players[&player].pos;
+        let spot = walkable_near(&world, at, 7.);
+        let commander = world.spawn_entity(0xd7f, spot, vec![]).unwrap();
+        world.step();
+        assert_eq!(world.summoned_children(commander, 0xd80).count(), 12);
+        let skins = |world: &World| -> BTreeSet<i32> {
+            world
+                .summoned_children(commander, 0xd80)
+                .flat_map(|e| e.extra_stats.iter().filter(|s| s.0 == 61).map(|s| s.1))
+                .collect()
+        };
+        run(&mut world, 200);
+        assert_eq!(skins(&world), BTreeSet::from([2]));
+        // A player within 4 tiles: a 4 s attack order turns them red.
+        world.players.get_mut(&player).unwrap().pos = world.entities[&commander].pos;
+        run(&mut world, 200);
+        assert_eq!(world.entities[&commander].stage, Some(1));
+        assert_eq!(skins(&world), BTreeSet::from([0]));
+        // Gone again: back to gold once the 4 s order runs out.
+        let away = walkable_near(&world, world.entities[&commander].pos, 9.);
+        world.players.get_mut(&player).unwrap().pos = away;
+        run(&mut world, 4_500);
+        assert_eq!(world.entities[&commander].stage, Some(0));
+        assert_eq!(skins(&world), BTreeSet::from([2]));
+        // One lost minion is replaced within 0.5 s, never beyond 12.
+        let lost = world.summoned_children(commander, 0xd80).next().unwrap().id;
+        world
+            .damage_enemy(player, lost, 100_000, true, &[], Some(0))
+            .unwrap();
+        run(&mut world, 600);
+        assert_eq!(world.summoned_children(commander, 0xd80).count(), 12);
     }
 
     #[test]
@@ -1295,6 +1651,8 @@ mod castle_tests {
             .find(|e| e.kind == 0xd7e)
             .unwrap()
             .id;
+        // This one rolled "alive" (the 45 % inert roll is tested separately).
+        world.entities.get_mut(&armor).unwrap().stage = Some(0);
         let at = world.entities[&armor].pos;
         world.players.get_mut(&player).unwrap().pos = Pos {
             x: at.x + 6.,
@@ -1330,12 +1688,178 @@ mod castle_tests {
     }
 
     #[test]
-    fn living_floors_ring_close_players_and_lob_bursting_quiet_bombs() {
+    fn haunted_armors_go_inert_45_percent_and_charge_after_fleeing_players() {
+        use crate::encounter::attacks::armor_schedule;
+        // AttackOne: 2 swords 17° apart within 4 tiles, every 0.75 s awake and 0.4 s after the regen.
+        for (stage, interval) in [(1, 750), (3, 400)] {
+            let schedule = armor_schedule(stage, 0);
+            assert_eq!(degrees(&schedule.snapshot(0.)), vec![9, 352]);
+            assert!(
+                schedule.attacks[0].range == 4. && schedule.attacks[0].interval == Some(interval)
+            );
+        }
         let (mut world, player) = castle();
+        let at = world.players[&player].pos;
+        let spot = walkable_near(&world, at, 3.);
+        let armors: Vec<i32> = (0..200)
+            .map(|_| world.spawn_entity(0xd7e, spot, vec![]).unwrap())
+            .collect();
+        // Dormant armors are only simulated once a player is within reach.
+        world.players.get_mut(&player).unwrap().pos = spot;
+        run(&mut world, 200);
+        assert!(armors.iter().all(|id| world.entities[id].stage.is_some()));
+        let inert: Vec<i32> = armors
+            .iter()
+            .copied()
+            .filter(|id| world.entities[id].stage == Some(finale::ARMOR_INERT))
+            .collect();
+        assert!(
+            (60..=120).contains(&inert.len()),
+            "{} of 200 inert",
+            inert.len()
+        );
+        // Inert armors never wake, even when hit with a player beside them.
+        let dead = inert[0];
+        world.players.get_mut(&player).unwrap().pos = world.entities[&dead].pos;
+        world
+            .damage_enemy(player, dead, 100, false, &[], Some(0))
+            .unwrap();
+        run(&mut world, 500);
+        assert_eq!(world.entities[&dead].stage, Some(finale::ARMOR_INERT));
+        // A woken armor charges once nobody is within 5 tiles, holding its swords, and closes in again within 3.
+        let (mut world, player) = castle();
+        let armor = world.spawn_entity(0xd7e, spot, vec![]).unwrap();
+        world.entities.get_mut(&armor).unwrap().stage = Some(1);
+        world.players.get_mut(&player).unwrap().pos = walkable_near(&world, spot, 6.5);
+        world.step();
+        assert!(world.finale.armor_far.contains(&armor));
+        assert!(matches!(
+            world.entities[&armor].motion,
+            Some(crate::encounter::Motion::Charge { .. })
+        ));
+        assert!(
+            world
+                .npc_attack_schedule(armor, 0)
+                .unwrap()
+                .unwrap()
+                .attacks
+                .iter()
+                .all(|a| !a.enabled)
+        );
+        world.players.get_mut(&player).unwrap().pos = world.entities[&armor].pos;
+        world.step();
+        assert!(!world.finale.armor_far.contains(&armor));
+    }
+
+    #[test]
+    fn knights_cycle_lines_and_bubbles_while_a_player_stays_close() {
+        use crate::encounter::attacks::knight_schedule;
+        use finale::{KnightMode as M, KnightState};
+        let mut k = KnightState::new(0);
+        assert!(!k.update(100, Some(4.), false));
+        assert!(k.update(200, Some(3.), false) && k.mode == M::Attack1);
+        assert!(k.update(5_200, Some(3.), false) && k.mode == M::Atk3);
+        assert!(k.update(8_700, Some(3.), false) && k.mode == M::Attack2);
+        assert!(k.update(11_700, Some(3.), false) && k.mode == M::Attack1);
+        assert!(k.update(11_800, Some(5.5), false) && k.mode == M::Far);
+        assert!(!k.update(12_000, Some(3.), false));
+        assert!(k.update(12_100, Some(2.), false) && k.mode == M::Attack1);
+        let mut hit = KnightState::new(0);
+        assert!(hit.update(100, None, true) && hit.mode == M::Attack1);
+        // Atk3: 4 Knight Lines 10° apart within 4 tiles. Attack2: a bubble every tick and Blast Sm crosses at 0° and, 0.5 s later, 45°.
+        let lines = knight_schedule(M::Atk3, 1, 0).snapshot(0.);
+        assert!(lines.len() == 4 && lines.iter().all(|s| s.0 == 3));
+        let attack2 = |age| knight_schedule(M::Attack2, 2, age).snapshot(0.);
+        let first = attack2(0);
+        assert_eq!(first.iter().filter(|s| s.0 == 1).count(), 1);
+        let cross: Vec<_> = first.into_iter().filter(|s| s.0 == 2).collect();
+        assert_eq!(degrees(&cross), vec![0, 90, 180, 270]);
+        let turned: Vec<_> = attack2(500).into_iter().filter(|s| s.0 == 2).collect();
+        assert_eq!(degrees(&turned), vec![45, 135, 225, 315]);
+        assert_eq!(attack2(200).len(), 1);
+        // In a woken fight: Armored with at most three Pets in Attack2.
+        let (mut world, player) = castle();
+        let at = world.players[&player].pos;
+        let knight = world
+            .spawn_entity(0xd83, walkable_near(&world, at, 3.), vec![])
+            .unwrap();
+        let mut armored = false;
+        for _ in 0..400 {
+            world.step();
+            world.players.get_mut(&player).unwrap().pos = at;
+            let mode = world.finale.knights.get(&knight).map(|k| k.mode);
+            let flag = flags(&world, knight) & condition::bit(condition::ARMORED) != 0;
+            assert_eq!(flag, mode == Some(M::Attack2));
+            armored |= flag;
+            assert!(world.summoned_children(knight, 0xd84).count() <= finale::KNIGHT_PETS);
+        }
+        assert!(armored);
+        assert!(world.summoned_children(knight, 0xd84).count() >= 1);
+    }
+
+    #[test]
+    fn eye_warriors_swipe_only_while_buzzing() {
+        use crate::encounter::attacks::eye_warrior_schedule;
+        assert!(eye_warrior_schedule(false, 0).snapshot(0.).is_empty());
+        let buzz = |age| eye_warrior_schedule(true, age);
+        assert_eq!(buzz(0).snapshot(0.).len(), 9);
+        let aimed = buzz(250).snapshot(0.);
+        assert!(aimed.len() == 1 && aimed[0].0 == 1);
+        assert_eq!(buzz(2_000).snapshot(0.).len(), 9);
+        let ranges: Vec<f32> = buzz(0).attacks.iter().map(|a| a.range).collect();
+        assert_eq!(ranges, vec![1., 5.]);
+    }
+
+    #[test]
+    fn guardian_joint_blocks_are_uniform_and_solo_blocks_last_three_seconds() {
+        use finale::GuardianBlock as B;
+        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(11);
+        let mut duo = finale::GuardianDuo::new(0, &mut rng);
+        let mut joint = BTreeMap::new();
+        let (mut solo, mut fans) = (0, 0);
+        let (mut last_joint, mut last_solo) = (None, None);
+        for now in (0..3_600_000).step_by(50) {
+            let clock = duo.clock(1, now, &mut rng);
+            if matches!(clock.block, B::Ring | B::Fan) {
+                if last_solo != Some(clock.serial) {
+                    last_solo = Some(clock.serial);
+                    solo += 1;
+                    fans += usize::from(clock.block == B::Fan);
+                    if clock.start > 0 {
+                        assert_eq!(clock.end - clock.start, finale::GUARDIAN_SOLO_MS);
+                    }
+                }
+            } else if last_joint != Some(clock.serial) {
+                last_joint = Some(clock.serial);
+                *joint.entry(format!("{:?}", clock.block)).or_insert(0) += 1;
+            }
+        }
+        let total: i32 = joint.values().sum();
+        assert_eq!(joint.len(), 4);
+        for (block, n) in &joint {
+            assert!(
+                (*n * 100 / total - 25).abs() <= 6,
+                "{block}: {n} of {total} joint blocks"
+            );
+        }
+        assert!(
+            (20..=30).contains(&(fans * 100 / solo)),
+            "{fans} of {solo} solo blocks"
+        );
+        // Bombs: radius 2.5, 2 for the Left's side spray.
+        assert_eq!(finale::guardian_bomb_radius(GUARDIANS[1], B::Side), 2.);
+        assert_eq!(finale::guardian_bomb_radius(GUARDIANS[0], B::Side), 2.5);
+        assert_eq!(finale::guardian_bomb_radius(GUARDIANS[1], B::Centre), 2.5);
+    }
+
+    #[test]
+    fn living_floors_ring_close_players_and_lob_quiet_bombs_further_out() {
+        let (mut world, player) = castle();
+        let home = Pos { x: 108.5, y: 33.5 };
         let floor = world
             .entities
             .values()
-            .find(|e| e.kind == 0xd87 && e.pos.distance(Pos { x: 108.5, y: 33.5 }) < 0.01)
+            .find(|e| e.kind == 0xd87 && e.pos.distance(home) < 0.01)
             .unwrap()
             .id;
         world.players.get_mut(&player).unwrap().pos = Pos { x: 107.5, y: 35.5 };
@@ -1344,15 +1868,48 @@ mod castle_tests {
             world.bullets.iter().filter(|b| b.owner == floor).count(),
             18
         );
+        // Rings every 0.8 or 1.0 s, aimed or fixed (spokes 10° off the axes); no bombs while a player is this close.
+        let (mut rings, mut fixed, mut aimed) = (vec![world.now], 0, 0);
+        for _ in 0..200 {
+            world.step();
+            let new: Vec<(u8, f32)> = world
+                .bullets
+                .iter()
+                .filter(|b| b.owner == floor && b.born == world.now)
+                .map(|b| (0, b.angle))
+                .collect();
+            if !new.is_empty() {
+                assert_eq!(new.len(), 18);
+                rings.push(world.now);
+                if degrees(&new).iter().all(|d| d % 20 == 10) {
+                    fixed += 1;
+                } else {
+                    aimed += 1;
+                }
+            }
+            assert!(
+                !world
+                    .entities
+                    .values()
+                    .any(|e| e.kind == 0xd86 && e.parent == Some(floor))
+            );
+        }
+        assert!(fixed > 0 && aimed > 0);
+        for pair in rings.windows(2) {
+            assert!([800, 1000].contains(&(pair[1] - pair[0])), "{pair:?}");
+        }
+        // 7-12 tiles off: Quiet Bombs land on the player and burst into 18 Mute Spells.
+        let spot = walkable_near(&world, home, 9.5);
+        world.players.get_mut(&player).unwrap().pos = spot;
         let mut burst: Option<(i32, usize)> = None;
-        for _ in 0..80 {
+        for _ in 0..120 {
             world.step();
             let bomb = world.entities.values().find(|e| {
                 e.kind == 0xd86 && e.parent == Some(floor) && burst.is_none_or(|(id, _)| id == e.id)
             });
             match bomb {
                 Some(bomb) => {
-                    assert!(bomb.pos.distance(Pos { x: 107.5, y: 35.5 }) < 0.01);
+                    assert!(bomb.pos.distance(spot) < 0.01);
                     let id = bomb.id;
                     burst = Some((id, world.bullets.iter().filter(|b| b.owner == id).count()));
                 }
