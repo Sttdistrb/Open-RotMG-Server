@@ -12,8 +12,13 @@ pub const HATCHLING: u16 = 0x21c;
 // 2012 web threads are dashed with a 1.40-tile period at 7 tiles/s: one volley per 200 ms (8Uv7XGMabZI 2012-05-27, oMP3hUIl3qI 2012-11-13);
 // the Japanese spoke page (last modified 2012-06-26) also says every 0.2 s.
 pub const WEB_INTERVAL: u64 = 200;
-/// Arachna wakes with a player within 10 tiles (one player stood 11.6 tiles away for 1.5 s without waking her).
-pub const WAKE: f32 = 10.;
+/// Arachna wakes with a player within 11 tiles or on her first hit (Release 7.0 server data (early 2013), testingObjects.xml Arachna
+/// `start_the_fun`: playerWithin 11, hitpointsLessThan .9999); one player stood 11.6 tiles away for 1.5 s without waking her in 2012.
+pub const WAKE: f32 = 11.;
+/// Awake, her aimed Shoots (range 15) stay ready while the nearest player is within range + 20 (behavior.cc ShootBehavior::Update).
+pub const SIGHT: f32 = 35.;
+/// The original server stepped behaviours every 200 ms; Arachna's attack bucket runs on that tick.
+pub const TICK_MS: u64 = 200;
 /// The spokes land 1500 ms after the toss; she stays invulnerable, still and silent until ≈3.0 s (2.55-3.25 s measured, 3 videos).
 pub const SPOKE_MS: u64 = 1500;
 pub const ATTACK_MS: u64 = 3000;
@@ -22,6 +27,10 @@ pub const WEB_LIFETIME_MS: u64 = 200_000;
 /// Engine speed for a measured ground speed: an NPC moves `speed / 1.5` tiles per second.
 const fn tiles_per_s(measured: f32) -> f32 {
     measured * 1.5
+}
+/// Engine speed for a Release 7.0 XML speed: Follow, Charge, StayBack and StayCloseToSpawn move 5 × speed tiles per second (behavior.cc).
+pub const fn xml_speed(speed: f32) -> f32 {
+    tiles_per_s(5. * speed)
 }
 const WALL: u16 = 0x1e8;
 const WEB: u16 = 0x732;
@@ -77,21 +86,36 @@ pub mod tuning {
     pub const DRESSING: [(u16, f64); 3] = [(0x1fc, 0.044), (0x1fe, 0.0099), (0x1800, 0.0015)];
     /// Rock, egg-prop and silk density varied from room to room in 2012; the spread is an estimate.
     pub const DRESSING_SPREAD: std::ops::Range<f64> = 0.5..1.5;
-    /// Egg sacs stood in rooms only (corridors 0-2 per run, arena none); about 35 % of rooms had none and the rest roughly 3 per 100
-    /// room tiles (3-21 sacs), counted on arrival in 2012 footage.
-    pub const SAC_FREE_ROOMS: f64 = 0.35;
+    /// Each room rolls two enemy picks: 15 % each Black Den 1-2, Red Spotted 2-4, Black Spotted 2-4 or Brown 4-10, otherwise egg sacs
+    /// (Release 7.0 server data (early 2013), dungeons.xml Spider Den `default` room, two `Enemies` groups). So 0.6² = 36 % of rooms
+    /// have no sacs; 25 of 72 had none in 2012 footage.
+    pub const PICKS: [(f64, u16, RangeInclusive<usize>); 4] = [
+        (0.15, 0x21d, 1..=2),
+        (0.15, 0x21e, 2..=4),
+        (0.15, 0x21f, 2..=4),
+        (0.15, 0x220, 4..=10),
+    ];
+    /// Egg sacs stood in rooms only (corridors 0-2 per run, arena none), roughly 3 per 100 room tiles (3-21 sacs), counted on
+    /// arrival in 2012 footage.
     pub const SACS: f64 = 0.03;
-    /// Adult spiders per middle room (capture rooms in path order); 2012 rooms mix one to three species.
-    pub const SPIDERS: [usize; 9] = [2, 4, 2, 0, 0, 9, 10, 12, 4];
-    pub const SPECIES: std::ops::RangeInclusive<usize> = 1..=3;
-    pub const ADULTS: [u16; 4] = [0x21d, 0x21e, 0x21f, 0x220];
     /// The Portal of Cowardice carries the spawn point, 1-4 tiles from the start-room centre in 2012 footage (capture: 3.5).
     pub const SPAWN_OFFSET: std::ops::RangeInclusive<f32> = 1.0..=4.0;
     /// Each loose arena wall stood in 8 of 8 and 7 of 8 rebuilt 2012 arenas.
     pub const LOOSE_WALL: f64 = 0.9;
-    /// Arachna's web spokes as (count, radius) rings from angle 0, world-fixed: outer 11.0, inner 6.5 in all five 2012 fights measured
-    /// (Xl8e3X8bGEw 2012-03-03 … oMP3hUIl3qI 2012-11-13).
-    pub const SPOKES: [(usize, f32); 2] = [(6, 11.), (3, 6.5)];
+    /// Arachna Web Spoke 1-9 as (degrees, radius), world-fixed, tossed to the angles of Release 7.0 server data (early 2013),
+    /// testingObjects.xml Arachna `set_web`: outer 11.0, inner 6.5 in all five 2012 fights measured (Xl8e3X8bGEw 2012-03-03 …
+    /// oMP3hUIl3qI 2012-11-13).
+    pub const SPOKES: [(f32, f32); 9] = [
+        (240., 11.),
+        (0., 11.),
+        (120., 11.),
+        (300., 11.),
+        (60., 11.),
+        (180., 11.),
+        (240., 6.5),
+        (0., 6.5),
+        (120., 6.5),
+    ];
 }
 
 #[derive(serde::Deserialize)]
@@ -387,22 +411,31 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Plan)> {
             .filter(|&j| owner[j] == i + 1 && map.cells[j].object.is_none() && floor(&map.cells[j]))
             .filter(|&j| r.contains((j as i32 % WORLD, j as i32 / WORLD)))
             .collect();
-        if !rng.gen_bool(SAC_FREE_ROOMS) {
+        let picks: Vec<_> = (0..2)
+            .map(|_| {
+                let (roll, mut sum) = (rng.gen_range(0.0..1.0), 0.);
+                PICKS.iter().find(|p| {
+                    sum += p.0;
+                    roll < sum
+                })
+            })
+            .collect();
+        if picks.contains(&None) {
             for &j in &free {
                 if rng.gen_bool(SACS) {
                     map.cells[j].object = Some(EGG);
                 }
             }
         }
+        let adults: Vec<u16> = (picks.into_iter().flatten())
+            .flat_map(|(_, kind, n)| vec![*kind; rng.gen_range(n.clone())])
+            .collect();
         let free: Vec<_> = free
             .into_iter()
             .filter(|&j| map.cells[j].object.is_none())
             .collect();
-        let mixed = rng.gen_range(SPECIES);
-        let species: Vec<u16> = ADULTS.choose_multiple(&mut rng, mixed).copied().collect();
-        let n = *SPIDERS.choose(&mut rng).unwrap();
-        for &j in free.choose_multiple(&mut rng, n) {
-            map.cells[j].object = Some(*species.choose(&mut rng).unwrap());
+        for (&j, &kind) in free.choose_multiple(&mut rng, adults.len()).zip(&adults) {
+            map.cells[j].object = Some(kind);
         }
     }
     let start = plan.rooms[0];
@@ -440,9 +473,9 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Plan)> {
     Ok((map, plan))
 }
 
-// The modified 7.0 realm-src 1855c017 SpiderDen table supplies behavior, not an authenticated 123.5.1 map.
+// Dormant Arachna takes damage (Release 7.0 server data (early 2013), testingObjects.xml: no ConditionEffect in `start_the_fun`).
 pub fn initial_condition(kind: u16) -> i32 {
-    if kind == BOSS || (0x937..=0x93f).contains(&kind) {
+    if (0x937..=0x93f).contains(&kind) {
         crate::condition::bit(crate::condition::INVULNERABLE)
     } else {
         0
@@ -454,10 +487,11 @@ pub fn initial_condition(kind: u16) -> i32 {
 pub fn profile(kind: u16) -> Profile {
     let (motion, speed, interval, range) = match kind {
         EGG => (Motion::Stationary, 0., 0, 0.),
-        // Drifts ≈1.4 tiles/s without closing in while a player is within 8 tiles; the wiki's "Chase Range 8" closes to 8 from farther.
+        // Drifts ≈1.4 tiles/s without closing in while a player is within 8 tiles; the wiki's "Chase Range 8" closes to 8 from farther,
+        // for a player within Follow's default acquireRange 10 (Release 7.0 server data (early 2013), objects.xml).
         HATCHLING => (
             Motion::Follow {
-                sight: 20.,
+                sight: 10.,
                 stop: 8.,
                 idle: tiles_per_s(1.5),
                 duration: 0,
@@ -467,7 +501,8 @@ pub fn profile(kind: u16) -> Profile {
             1000,
             9.,
         ),
-        // Charges lock the player's position and run through it: Black 9-10 tiles/s, Black Spotted 16-20 (range 9, cooldown 2 s per the 2011 wiki).
+        // Charges lock the player's position and run through it: Black 9-10 tiles/s, Black Spotted 16-20 (range 9, cooldown 2 s per the 2011 wiki);
+        // Black Spotted at Charge speed 4.0 = 20 tiles/s (Release 7.0 server data (early 2013), objects.xml).
         0x21d | 0x21f => (
             Motion::Charge {
                 sight: 9.,
@@ -476,21 +511,22 @@ pub fn profile(kind: u16) -> Profile {
                 stop: 0.1,
                 idle: tiles_per_s(if kind == 0x21d { 4. } else { 3.5 }),
             },
-            tiles_per_s(if kind == 0x21d { 10. } else { 18. }),
-            400,
+            xml_speed(if kind == 0x21d { 2. } else { 4. }),
+            500,
             if kind == 0x21d { 3. } else { 9. },
         ),
-        // Mostly ≤2 tiles/s; one approach at ≈7 to ≈1.5 tiles (LOW).
+        // Mostly ≤2 tiles/s in 2012: Follow (default speed 1.0, acquireRange 10) closes only to 8 tiles, then it wanders (Release 7.0 server
+        // data (early 2013), objects.xml Red Spotted Den Spider).
         0x21e => (
             Motion::Follow {
-                sight: 9.,
-                stop: 1.5,
+                sight: 10.,
+                stop: 8.,
                 idle: tiles_per_s(2.),
                 duration: 0,
                 cooldown: 0,
             },
-            tiles_per_s(7.),
-            400,
+            xml_speed(1.),
+            500,
             9.,
         ),
         // Approaches at ≈4 tiles/s and holds about 3 tiles out (wiki "Chase Range 3").
@@ -503,17 +539,12 @@ pub fn profile(kind: u16) -> Profile {
                 cooldown: 0,
             },
             tiles_per_s(4.),
-            400,
+            500,
             9.,
         ),
         // She wanders the web at ≈5.5 tiles/s with frequent turns, usually 5-6 tiles from the centre and sometimes beyond 10; she never chases
-        // (5 fights; "Arachna does run away from you if you get too close", Wild Shadow forum 2012-08-15).
-        BOSS => (
-            Motion::WanderHome { radius: 10. },
-            tiles_per_s(5.5),
-            750,
-            20.,
-        ),
+        // (5 fights). Leash and retreat: World::spider_movement.
+        BOSS => (Motion::Wander, tiles_per_s(5.5), TICK_MS, 15.),
         0x937..=0x93f => (Motion::Stationary, 0., WEB_INTERVAL, 30.),
         _ => panic!("unregistered Spider Den actor {kind:#x}"),
     };
@@ -523,6 +554,43 @@ pub fn profile(kind: u16) -> Profile {
         interval,
         range,
     }
+}
+
+/// One server tick of a `bucket` of Shoots, `til` holding each one's tilShot in seconds (behavior.cc ShootBehavior::Update): in order,
+/// each due Shoot fires, except that an aimed one stays ready while its target is out of range or sight, and reloads without one
+/// within range + 20. The first to fire skips the rest, whose timers do not run.
+pub(crate) fn bucket_tick(
+    attacks: &[crate::encounter::attacks::Attack],
+    til: &mut [f64],
+    target: Option<(f32, bool)>,
+    stunned: bool,
+) -> Option<usize> {
+    use crate::encounter::attacks::Aim;
+    for (i, attack) in attacks.iter().enumerate() {
+        til[i] -= TICK_MS as f64 / 1000.;
+        if til[i] > 0. {
+            continue;
+        }
+        let reload =
+            (til[i] + attack.interval.expect("bucket Shoot cooldown") as f64 / 1000.).max(0.);
+        let ready = match (attack.aim, target) {
+            (Aim::Fixed(_), _) => !stunned,
+            (Aim::Target, Some((distance, sees))) if distance <= attack.range + 20. => {
+                distance <= attack.range && sees && !stunned
+            }
+            (Aim::Target, _) => {
+                til[i] = reload;
+                continue;
+            }
+        };
+        if !ready {
+            til[i] = 0.;
+            continue;
+        }
+        til[i] = reload;
+        return Some(i);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -540,37 +608,136 @@ mod tests {
             out.sort();
             out
         };
-        // Arachna is silent until the attack phase, then rings 12 Green Magic at fixed 0°, 30° … 330°.
-        assert!(
-            schedule(BOSS, 2700, ATTACK_MS - 50)
-                .unwrap()
-                .snapshot(1.)
-                .is_empty()
+        use crate::encounter::attacks::{Action, Attack, Prediction};
+        // Arachna's bucket in order: aimed Green Magic every 0.95 s within 15 tiles, 15 % of them led; a Green Blob every 1.5 s from
+        // 1.1 s, within 15; a ring of 12 Green Magic 30° apart from 270°, so one due east, every 2.6 s. The old table rang every 3.2 s,
+        // blobbed every 1.5 s and aimed Green Magic every 0.75 s within 20 tiles, all three on independent timers.
+        let bucket = schedule(BOSS, 2700, ATTACK_MS).unwrap().attacks;
+        let shoot = |a: &Attack| match a.action {
+            Action::Shoot { projectile, .. } => (projectile, a.count, a.interval, a.delay, a.range),
+            Action::Grenade { .. } => unreachable!(),
+        };
+        assert_eq!(
+            bucket.iter().map(shoot).collect::<Vec<_>>(),
+            [
+                (0, 1, Some(950), 0, 15.),
+                (1, 1, Some(1500), 1100, 15.),
+                (0, 12, Some(2600), 0, 0.)
+            ]
         );
-        let ring = degrees(
-            schedule(BOSS, 2700, ATTACK_MS)
-                .unwrap()
-                .snapshot(1.)
-                .into_iter()
-                .filter(|s| s.0 == 0)
-                .collect(),
-        );
-        assert!((0..12).all(|k| ring.contains(&(k * 30))));
-        // Brown fires 3 shots 9° apart; the others one shot every 0.4 s.
+        assert!(matches!(bucket[0].predict, Prediction::Ahead(c) if c == 0.15));
+        let ring = bucket[2].shots(0, 0.);
+        assert_eq!(degrees(ring[..1].to_vec()), [270]);
+        assert_eq!(degrees(ring), (0..12).map(|k| k * 30).collect::<Vec<_>>());
+        // Brown fires 3 shots 9° apart. Every adult's cooldown .5 fires 0.4 and 0.6 s apart in turn (they fired every 0.4 s before).
         assert_eq!(
             degrees(schedule(0x220, 100, 0).unwrap().snapshot(0.)),
             vec![0, 9, 351]
         );
-        assert_eq!(schedule(0x21e, 200, 400).unwrap().snapshot(0.).len(), 1);
-        // The web: outer spokes at 11.0, inner at 6.5, a volley every 200 ms.
-        assert_eq!(tuning::SPOKES, [(6, 11.), (3, 6.5)]);
+        let times = |kind| -> Vec<u64> {
+            (0..4000)
+                .step_by(50)
+                .filter(|&t| !schedule(kind, 200, t).unwrap().snapshot(0.).is_empty())
+                .collect()
+        };
+        for kind in 0x21d..=0x220 {
+            assert_eq!(times(kind), [0, 400, 1000, 1400, 2000, 2400, 3000, 3400]);
+        }
+        // The web, a volley every 200 ms: 18 threads (27 before, when every spoke fired three), each from its spoke towards a
+        // neighbour, the centre or an empty corner of the inner hexagon.
         assert_eq!(WEB_INTERVAL, 200);
+        let threads: Vec<_> = (0x937..=0x93f)
+            .map(|kind| degrees(schedule(kind, 100_000, 0).unwrap().snapshot(0.)))
+            .collect();
+        assert_eq!(
+            threads,
+            [
+                vec![0, 60, 120],
+                vec![120, 180, 240],
+                vec![0, 240, 300],
+                vec![120],
+                vec![240],
+                vec![0],
+                vec![0, 120],
+                vec![120, 240],
+                vec![0, 240]
+            ]
+        );
+        let at = |(degrees, radius): (f32, f32)| {
+            let a = degrees.to_radians();
+            (radius * a.cos(), radius * a.sin())
+        };
+        let marks: Vec<_> = (tuning::SPOKES.into_iter().map(at))
+            .chain([(0., 0.)])
+            .chain([60., 180., 300.].map(|d| at((d, 6.5))))
+            .collect();
+        for (spoke, angles) in tuning::SPOKES.into_iter().zip(&threads) {
+            let (x, y) = at(spoke);
+            for &angle in angles {
+                let (dx, dy) = at((angle as f32, 1.));
+                assert!(
+                    marks.iter().any(|&(mx, my)| {
+                        let (vx, vy) = (mx - x, my - y);
+                        vx * dx + vy * dy > 1. && (vx * dy - vy * dx).abs() < 0.01
+                    }),
+                    "{spoke:?} thread {angle}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn arachna_bucket_fires_one_attack_per_server_tick() {
+        let attacks = crate::encounter::attacks::schedule(BOSS, 2700, ATTACK_MS)
+            .unwrap()
+            .attacks;
+        let run = |target: Option<(f32, bool)>, stunned: bool| {
+            let mut til: Vec<f64> = attacks.iter().map(|a| a.delay as f64 / 1000.).collect();
+            let mut fired = [vec![], vec![], vec![]];
+            for tick in 0..3000 {
+                if let Some(slot) = bucket_tick(&attacks, &mut til, target, stunned) {
+                    fired[slot].push(tick * TICK_MS);
+                }
+            }
+            fired
+        };
+        let gaps = |times: &[u64]| -> Vec<u64> { times.windows(2).map(|w| w[1] - w[0]).collect() };
+        let mean =
+            |times: &[u64]| (times[times.len() - 1] - times[0]) as f64 / (times.len() - 1) as f64;
+        // A player in range and sight: aimed Green Magic from entry, 0.8 or 1.0 s apart (mean 0.95 s); blobs from 1.4 s, 1.8 or 2.0 s apart
+        // (mean 1.9 s); the ring from 0.2 s, every 3.8 s, because a tick that fires one entry skips the rest.
+        let [magic, blob, ring] = run(Some((10., true)), false);
+        assert_eq!(magic[..4], [0, 800, 1800, 2800]);
+        assert_eq!(blob[..4], [1400, 3400, 5200, 7200]);
+        assert_eq!(ring[..3], [200, 4000, 7800]);
+        assert!(gaps(&magic).iter().all(|g| [800, 1000].contains(g)));
+        assert!(gaps(&blob).iter().all(|g| [1800, 2000].contains(g)));
+        assert!(gaps(&ring).iter().all(|&g| g == 3800));
+        assert!((mean(&magic) - 950.).abs() < 2. && (mean(&blob) - 1900.).abs() < 4.);
+        // Nobody within range + 20, a player out of sight or beyond 15 tiles, or a stun: no aimed shots, and the ring every 2.6 s
+        // unless stunned.
+        for target in [None, Some((10., false)), Some((16., true))] {
+            let [magic, blob, ring] = run(target, false);
+            assert!(magic.is_empty() && blob.is_empty(), "{target:?}");
+            assert!(gaps(&ring).iter().all(|&g| g == 2600), "{target:?}");
+        }
+        assert!(run(Some((10., true)), true).iter().all(Vec::is_empty));
+        // An aimed Shoot kept ready fires on the first tick the player is back in reach.
+        let mut til: Vec<f64> = attacks.iter().map(|a| a.delay as f64 / 1000.).collect();
+        for _ in 0..20 {
+            bucket_tick(&attacks, &mut til, Some((20., true)), false);
+        }
+        assert_eq!(
+            bucket_tick(&attacks, &mut til, Some((14., true)), false),
+            Some(0)
+        );
     }
     use std::collections::VecDeque;
 
     #[test]
     fn spider_chain_follows_the_capture_rules() {
         let content = Content::load(std::path::Path::new("data")).unwrap();
+        let (mut rooms_without_sacs, mut mixed) = (0, 0);
         for seed in 0..32 {
             let (map, plan) = build(&content, seed).unwrap();
             let cell = |(x, y): (i32, i32)| &map.cells[(y * map.width + x) as usize];
@@ -593,6 +760,29 @@ mod tests {
                     let d = ((r.x - o.x) as f32).hypot((r.y - o.y) as f32);
                     assert!(d - r.r - o.r >= tuning::CLEARANCE, "seed {seed}: overlap");
                 }
+                // Adults come in at most two picks per room: Black Den 1-2, Red and Black Spotted 2-4, Brown 4-10 (before, any count
+                // from the capture list, so up to 12 Black Den Spiders in one room).
+                let objects: Vec<_> = (r.y - k..=r.y + k)
+                    .flat_map(|y| (r.x - k..=r.x + k).map(move |x| (x, y)))
+                    .filter(|&p| r.contains(p))
+                    .filter_map(|p| cell(p).object)
+                    .collect();
+                let mut adults = BTreeMap::new();
+                for &kind in &objects {
+                    if let Some(pick) = tuning::PICKS.iter().find(|p| p.1 == kind) {
+                        adults.entry(kind).or_insert((0, pick.2.clone())).0 += 1;
+                    }
+                }
+                let picks = if adults.len() == 2 { 1 } else { 2 };
+                assert!(
+                    (i > 0 || adults.is_empty())
+                        && adults.len() <= 2
+                        && (adults.values())
+                            .all(|(n, range)| *range.start() <= *n && *n <= picks * range.end()),
+                    "seed {seed}: room {i} adults {adults:?}"
+                );
+                rooms_without_sacs += usize::from(i > 0 && !objects.contains(&EGG));
+                mixed += usize::from(adults.len() == 2);
             }
             // Straight 6-wide corridors that never reverse, walled where they leave the rooms.
             for (i, b) in plan.bands.iter().enumerate() {
@@ -657,5 +847,11 @@ mod tests {
             );
             assert_eq!(cell((boss.x, boss.y)).object, Some(BOSS), "seed {seed}");
         }
+        // About 36 % of rooms keep no sacs (25 of 72 in 2012 footage), and some mix two species.
+        assert!(
+            (72..=144).contains(&rooms_without_sacs),
+            "{rooms_without_sacs} of 288 rooms without sacs"
+        );
+        assert!(mixed > 10, "{mixed} mixed rooms");
     }
 }

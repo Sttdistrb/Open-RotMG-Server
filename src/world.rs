@@ -82,6 +82,8 @@ mod sight;
 mod skull_erosion;
 
 mod spider;
+#[cfg(test)]
+mod spider_tests;
 
 pub(crate) mod native_lag;
 mod tick_stats;
@@ -195,6 +197,8 @@ pub struct EntityData {
     script: Option<landmark_ai::Script>,
     #[serde(skip)]
     abyss: Option<abyss::Runtime>,
+    #[serde(skip)]
+    arachna: Option<spider::Bucket>,
     last_step: Pos,
     phase: f32,
     orbit: Option<realm_events::Orbit>,
@@ -3003,6 +3007,7 @@ impl World {
                             charge: None,
                             script: None,
                             abyss: None,
+                            arachna: None,
                             last_step: Pos { x: 0., y: 0. },
                             phase: 0.,
                             orbit: None,
@@ -3385,6 +3390,7 @@ impl World {
                     charge: None,
                     script: None,
                     abyss: None,
+                    arachna: None,
                     last_step: Pos { x: 0., y: 0. },
                     phase: 0.,
                     orbit: None,
@@ -6948,6 +6954,9 @@ impl World {
                 0x6d8 => 12.,
                 crate::dungeon::davy::BOSS => davy::SIGHT,
                 0x91a => 7.,
+                crate::dungeon::spider::BOSS if entity.stage.is_some() => {
+                    crate::dungeon::spider::SIGHT
+                }
                 crate::dungeon::spider::BOSS => crate::dungeon::spider::WAKE,
                 crate::dungeon::lab::BOSS => 12.,
                 0xd90 | 0xd7e => 8.,
@@ -6976,12 +6985,15 @@ impl World {
                 nearest.filter(|p| pos.distance(*p) < radius)
             };
             // Visible mobs need simulation, not longer-range targeting: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/realm/Collision.cs#L187-L215
-            let simulation_radius =
-                if self.content.objects[&kind].quest && entity.activated.is_none() {
-                    radius
-                } else {
-                    radius.max(20.)
-                };
+            // Dormant Arachna also wakes when hit from beyond her wake radius.
+            let simulation_radius = if self.content.objects[&kind].quest
+                && entity.activated.is_none()
+                && kind != crate::dungeon::spider::BOSS
+            {
+                radius
+            } else {
+                radius.max(20.)
+            };
             let nearby = seen
                 .iter()
                 .any(|(p, ..)| pos.distance(*p) < simulation_radius);
@@ -7106,6 +7118,8 @@ impl World {
                         continue;
                     }
                 }
+            } else if kind == crate::dungeon::spider::BOSS {
+                self.spider_movement(id, target, elapsed)
             } else if current.quest.is_some() && !crate::endgame::HEROES.contains(&kind) {
                 self.quest_movement(id, target, elapsed)
             } else if crate::encounter::fauna::ROSTER.contains(&kind) {
@@ -7459,7 +7473,8 @@ impl World {
                         Motion::Protect { .. } => profile.speed,
                         _ => 2.,
                     };
-                    let realm = self.name == "Realm";
+                    // Only StayCloseToSpawn holds Arachna's Wander near her web (World::spider_movement).
+                    let realm = self.name == "Realm" || kind == crate::dungeon::spider::BOSS;
                     if e.goal.is_none_or(|goal| {
                         goal.distance(e.pos) < 0.1
                             || if realm {

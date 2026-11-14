@@ -8,7 +8,12 @@ pub(crate) enum Prediction {
     None,
     Lead(f32),
     Chance(f64),
+    /// Release 7.0 `predictive` (Release 7.0 server data (early 2013), behavior.cc `ShootBehavior::Shoot`): with this chance a volley aims at the player's position plus 4
+    /// server ticks (0.8 s) of his motion.
+    Ahead(f64),
 }
+/// The lead of Release 7.0 `predictive` aim and `Follow`: 4 ticks of 200 ms.
+pub(crate) const AHEAD_S: f32 = 0.8;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Alternative {
     pub projectile: u8,
@@ -82,6 +87,10 @@ impl Attack {
     }
     pub(super) fn chance(mut self, chance: f64) -> Self {
         self.predict = Prediction::Chance(chance);
+        self
+    }
+    pub(super) fn ahead(mut self, chance: f64) -> Self {
+        self.predict = Prediction::Ahead(chance);
         self
     }
     pub(super) fn fixed(mut self, angle: f32) -> Self {
@@ -364,40 +373,47 @@ pub(crate) fn schedule(kind: u16, hp: i32, elapsed: u64) -> Option<Schedule> {
             vec![fan(projectile, count, 11., interval, 10.).delay(interval)]
         }
         0x21b => vec![],
-        // Straight at the target, no lead seen: hatchlings every ≈0.9-1 s within 9 tiles; the adults every ≈0.4 s
-        // (medians 0.37-0.38 s over 18 intervals), the Black Den Spider only within 3 tiles; Brown 3 shots 9° apart (24 pairs, 9.17 ± 0.70°).
+        // Straight at the target, no lead: 16 of 17 adult shots at a running player went at him (e.g. 8Uv7XGMabZI 2012-05-27 t=142.0).
+        // Hatchlings every ≈0.9-1 s within 9 tiles. The adults' Shoot cooldown .5 (Release 7.0 server data (early 2013), objects.xml)
+        // fires 0.4 and 0.6 s apart in turn on the 200 ms server tick: Red Spotted intervals 0.35-0.45 and 0.58-0.63 s, six of each,
+        // mean 0.498 s (8Uv7XGMabZI t=4.5-6.1 and t=99.42-101.8, oMP3hUIl3qI 2012-11-13 t=152.75-154.75). The Black Den Spider fires
+        // only within 3 tiles; Brown 3 shots 9° apart (24 pairs, 9.17 ± 0.70°).
         0x21c => vec![fan(0, 1, 0., 1000, 9.)],
-        0x21d => vec![fan(0, 1, 0., 400, 3.)],
-        0x21e | 0x21f => vec![fan(0, 1, 0., 400, 9.)],
-        0x220 => vec![fan(0, 3, 9., 400, 9.)],
-        // From ≈3.0 s after the toss: a ring of 12 Green Magic at fixed 0°, 30° … 330° every ≈3.2 s (2.6-3.8 s), a Green Blob (Weak) at the
-        // nearest player every ≈1.5 s and single Green Magic between (LOW); aim lead unknown, so none.
-        0x936 => {
-            let start = crate::dungeon::spider::ATTACK_MS;
-            state = u64::from(elapsed >= start);
-            age = elapsed.saturating_sub(start);
-            vec![
-                fan(0, 12, 30., 3200, 3000.)
-                    .fixed(0.)
-                    .offset(15.)
-                    .enabled(state == 1),
-                fan(1, 1, 0., 1500, 20.).enabled(state == 1),
-                fan(0, 1, 0., 750, 20.).enabled(state == 1),
-            ]
-        }
-        0x937..=0x93f => {
-            let center: f32 = match kind {
-                0x937 | 0x93d => 180.,
-                0x938 => 240.,
-                0x939 | 0x93e => 300.,
-                0x93a => 360.,
-                0x93b | 0x93f => 60.,
-                0x93c => 120.,
-                _ => unreachable!(),
+        0x21d..=0x220 => {
+            let (count, gap, range) = match kind {
+                0x21d => (1, 0., 3.),
+                0x220 => (3, 9., 9.),
+                _ => (1, 0., 9.),
             };
-            // Equivalent wrapped angles keep all three threads in one native volley/ACK.
+            let shot = fan(0, count, gap, 1000, range);
+            vec![shot, shot.delay(400)]
+        }
+        // From ≈3.0 s after the toss, one `attack` bucket in this order (Release 7.0 server data (early 2013), testingObjects.xml Arachna
+        // `eat_flies`; World::spider_mechanics steps it on the 200 ms server tick): Green Magic at the nearest player every 0.95 s
+        // (predictive .15, range 15), a Green Blob (Weak) every 1.5 s, the first 1.1 s in (range 15), and a ring of 12 Green Magic 30°
+        // apart from 270° (defaultAngle 90 − 30 × 6, so one due east) every 2.6 s. In 2012, with both players beside her, rings came
+        // 3.54 and 3.80 s apart, blobs 1.70-2.18 s (mean 1.95 s), the first blob 1.24 s after the first ring, never two together
+        // (oMP3hUIl3qI t=169.2-178.8).
+        0x936 => vec![
+            fan(0, 1, 0., 950, 15.).ahead(0.15),
+            fan(1, 1, 0., 1500, 15.).delay(1100),
+            fan(0, 12, 30., 2600, 0.)
+                .fixed(270f32.to_radians())
+                .offset(165.),
+        ],
+        // Each outer spoke at 240°, 0° and 120° draws both rim chords and its radial, the other three only the radial, and each inner
+        // spoke the two inner-hexagon edges at its radial ± 60° (Release 7.0 server data (early 2013), testingObjects.xml Arachna Web
+        // Spoke 1-9): 18 threads per volley. One fan per spoke keeps its threads in one native volley/ACK.
+        0x937..=0x93f => {
+            let (degrees, _) = crate::dungeon::spider::tuning::SPOKES[usize::from(kind - 0x937)];
+            let (count, gap) = match kind {
+                0x937..=0x939 => (3, 60.),
+                0x93a..=0x93c => (1, 0.),
+                _ => (2, 120.),
+            };
             vec![
-                fan(0, 3, 60., crate::dungeon::spider::WEB_INTERVAL, 0.).fixed(center.to_radians()),
+                fan(0, count, gap, crate::dungeon::spider::WEB_INTERVAL, 0.)
+                    .fixed((degrees + 180.).to_radians()),
             ]
         }
         0x954 => vec![fan(0, 1, 0., 2000, 8.).choice(1)],

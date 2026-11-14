@@ -1,8 +1,21 @@
 use super::*;
 use crate::{
     condition,
-    dungeon::spider::{BOSS, EGG, HATCHLING},
+    dungeon::spider::{ATTACK_MS, BOSS, EGG, HATCHLING, TICK_MS, xml_speed},
+    encounter::{
+        Anchor, Motion,
+        attacks::{Aim, Attack, Prediction, Schedule},
+    },
 };
+
+/// Arachna's `eat_flies` attack bucket: server ticks run so far, each Shoot's tilShot in seconds, and the latest tick's volleys as
+/// (bucket entry, heading).
+#[derive(Clone, Debug)]
+pub(super) struct Bucket {
+    ticks: u64,
+    til: Vec<f64>,
+    volley: Vec<(usize, f32)>,
+}
 
 impl World {
     pub(super) fn spider_mechanics(
@@ -23,17 +36,17 @@ impl World {
         if e.kind != BOSS {
             return Ok(());
         }
-        if e.stage.is_none() && target.is_none() {
+        // `start_the_fun` leaves on a player within 11 tiles or on any damage (hitpointsLessThan .9999).
+        let pristine = f64::from(e.hp) >= 0.9999 * f64::from(self.content.objects[&BOSS].hp);
+        if e.stage.is_none() && target.is_none() && pristine {
             self.entities.get_mut(&id).unwrap().activated = Some(self.now);
             return Ok(());
         }
         if e.stage.is_none() || e.stage == Some(0) && elapsed >= crate::dungeon::spider::SPOKE_MS {
             let tossing = e.stage.is_none();
             let home = e.pos;
-            let positions: Vec<_> = (crate::dungeon::spider::tuning::SPOKES.iter())
-                .flat_map(|&(n, radius)| (0..n).map(move |i| (radius, i as f32 * 360. / n as f32)))
-                .zip(0x937..)
-                .map(|((radius, degrees), kind)| {
+            let positions: Vec<_> = (crate::dungeon::spider::tuning::SPOKES.iter().zip(0x937..))
+                .map(|(&(degrees, radius), kind)| {
                     let angle = degrees.to_radians();
                     (
                         kind,
@@ -66,7 +79,7 @@ impl World {
                 }
                 let e = self.entities.get_mut(&id).unwrap();
                 e.stage = Some(0);
-                e.next_shot = self.now + crate::dungeon::spider::ATTACK_MS;
+                e.next_shot = self.now + ATTACK_MS;
                 tracing::info!(entity = id, spokes = 9, "Arachna web tosses telegraphed");
             } else {
                 for (kind, pos) in positions {
@@ -85,16 +98,132 @@ impl World {
             }
         }
         let e = self.entities.get_mut(&id).unwrap();
-        if elapsed < crate::dungeon::spider::ATTACK_MS {
+        if elapsed < ATTACK_MS {
             e.condition |= condition::bit(condition::INVULNERABLE);
-        } else {
-            e.condition &= !condition::bit(condition::INVULNERABLE);
-            if e.stage != Some(2) {
-                e.stage = Some(2);
-                tracing::info!(entity = id, "Arachna attack phase entered");
+            return Ok(());
+        }
+        e.condition &= !condition::bit(condition::INVULNERABLE);
+        if e.stage != Some(2) {
+            e.stage = Some(2);
+            tracing::info!(entity = id, "Arachna attack phase entered");
+        }
+        // One bucket step per 200 ms server tick from `eat_flies` entry.
+        let due = (elapsed - ATTACK_MS) / TICK_MS + 1;
+        if e.arachna.as_ref().is_some_and(|b| b.ticks >= due) {
+            return Ok(());
+        }
+        let attacks = crate::encounter::attacks::schedule(BOSS, e.hp, elapsed)
+            .context("Arachna attack bucket missing")?
+            .attacks;
+        let (pos, stunned) = (
+            e.pos,
+            e.conditions(self.now) & condition::bit(condition::STUNNED) != 0,
+        );
+        let reach = target.map(|p| (pos.distance(p), self.clear_line(pos, p)));
+        let e = self.entities.get_mut(&id).unwrap();
+        let bucket = e.arachna.get_or_insert_with(|| Bucket {
+            ticks: 0,
+            til: attacks.iter().map(|a| a.delay as f64 / 1000.).collect(),
+            volley: vec![],
+        });
+        let mut fired = vec![];
+        while bucket.ticks < due {
+            bucket.ticks += 1;
+            fired.extend(crate::dungeon::spider::bucket_tick(
+                &attacks,
+                &mut bucket.til,
+                reach,
+                stunned,
+            ));
+        }
+        let volley = fired
+            .into_iter()
+            .map(|slot| {
+                let heading = match attacks[slot].aim {
+                    Aim::Fixed(angle) => angle,
+                    Aim::Target => {
+                        let target = target.expect("aimed bucket entry fired without a target");
+                        let aim = match attacks[slot].predict {
+                            Prediction::Ahead(chance) if self.rng.gen_bool(chance) => {
+                                self.lead_point(target)
+                            }
+                            _ => target,
+                        };
+                        (aim.y - pos.y).atan2(aim.x - pos.x)
+                    }
+                };
+                (slot, heading)
+            })
+            .collect();
+        let bucket = self
+            .entities
+            .get_mut(&id)
+            .unwrap()
+            .arachna
+            .as_mut()
+            .unwrap();
+        bucket.volley = volley;
+        tracing::trace!(entity = id, tick = bucket.ticks, volley = ?bucket.volley, "Arachna attack bucket stepped");
+        Ok(())
+    }
+    /// The bucket's latest server tick as once-only volleys at the headings it chose.
+    pub(super) fn arachna_schedule(&self, id: i32, elapsed: u64) -> Result<Schedule> {
+        let e = &self.entities[&id];
+        let attacks = crate::encounter::attacks::schedule(BOSS, e.hp, elapsed)
+            .context("Arachna attack bucket missing")?
+            .attacks;
+        let Some(bucket) = &e.arachna else {
+            return Ok(Schedule {
+                state: 0,
+                age: 0,
+                attacks: vec![],
+            });
+        };
+        Ok(Schedule {
+            state: bucket.ticks,
+            age: 0,
+            attacks: (bucket.volley.iter())
+                .map(|&(slot, heading)| Attack {
+                    aim: Aim::Fixed(heading),
+                    interval: None,
+                    delay: 0,
+                    predict: Prediction::None,
+                    ..attacks[slot]
+                })
+                .collect(),
+        })
+    }
+    /// Release 7.0 server data (early 2013), testingObjects.xml Arachna: still while she sets her web, then one `movement` bucket.
+    pub(super) fn spider_movement(
+        &mut self,
+        id: i32,
+        target: Option<Pos>,
+        elapsed: u64,
+    ) -> (Motion, f32) {
+        if elapsed < ATTACK_MS {
+            return (Motion::Stationary, 0.);
+        }
+        let now = self.now;
+        let e = self.entities.get_mut(&id).unwrap();
+        // StayCloseToSpawn (range 7, speed 1) polls every 3 s by default and walks her home until she is back inside 7 tiles.
+        if now >= e.next_aux {
+            if e.pos.distance(e.home) < 7. {
+                e.next_aux = now + 3000;
+            } else {
+                let home = Motion::Protect {
+                    anchor: Anchor::Home,
+                    distance: 7.,
+                };
+                return (home, xml_speed(1.));
             }
         }
-        Ok(())
+        // StayBack (distance 7, speed .9): she backs away from the nearest player within 7 tiles ("Arachna does run away from you if you
+        // get too close", Wild Shadow forum 2012-08-15).
+        if target.is_some_and(|p| e.pos.distance(p) <= 7.) {
+            return (Motion::Retreat { distance: 7. }, xml_speed(0.9));
+        }
+        let p = crate::dungeon::spider::profile(BOSS);
+        (p.motion, p.speed)
     }
     pub(super) fn spider_loot(&mut self, boss: &Entity) -> Result<()> {
         let shared: Vec<_> = crate::loot::rewards(&self.content, BOSS, &mut self.rng)
