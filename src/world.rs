@@ -6966,7 +6966,10 @@ impl World {
                     crate::dungeon::spider::SIGHT
                 }
                 crate::dungeon::spider::BOSS => crate::dungeon::spider::WAKE,
-                crate::dungeon::lab::BOSS => 12.,
+                // Release 7.0 server data (early 2013), madLab.xml: Dr Terrible's Ini ends at playerWithin 10,
+                // Rampage Cyborg's at 15.
+                crate::dungeon::lab::BOSS => 10.,
+                0x980 | 0x1e24 => 15.,
                 0xd90 | 0xd7e => 8.,
                 0xd82 | 0xd83 => 10.,
                 0x925 => 30.,

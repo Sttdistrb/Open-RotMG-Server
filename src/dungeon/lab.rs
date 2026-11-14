@@ -1,6 +1,6 @@
 use crate::{
     content::{Cell, Content, Map},
-    encounter::{Motion, Profile, nr_speed},
+    encounter::{Motion, Profile},
 };
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
@@ -16,8 +16,40 @@ pub const GOOD_VAT: u8 = 0xa7;
 pub const CAGE: u16 = 0x892;
 pub const BUBBLE: u16 = 0x1e22;
 pub const TESLA: u16 = 0x188a;
-pub const EMERGENCY: u16 = 0x18c2;
+/// Blue Torch Wall: the Open Wall deletes these to open the Creation's room (Release 7.0 server data (early 2013),
+/// madLab.xml, Mad Lab Open Wall DestroyWall). Light-blue blocks with a lamp at the foot seal Dr Terrible's north neck
+/// in https://www.youtube.com/watch?v=t0f0_BWpBtw (2012-09-08) t=940, the client's Blue Torch Wall sprite.
+pub const DOOR: u16 = 0x161;
 pub const CREATION: u16 = 0x5e1c;
+/// Horrific Creation states, Release 7.0 server data (early 2013), madLab.xml: Ini, FirstNormal, Normal, ShootBlast,
+/// CloseAttack, Charge, Charge Slow, Charge Up1 (+ Explode), Charge Up2 (+ Explode, by HP) and the vat pet (`inVat`).
+pub mod hc {
+    pub const INI: u64 = 0;
+    pub const FIRST: u64 = 1;
+    pub const NORMAL: u64 = 2;
+    pub const BLAST: u64 = 3;
+    pub const CLOSE: u64 = 4;
+    pub const CHARGE: u64 = 5;
+    pub const SLOW: u64 = 6;
+    pub const UP1: u64 = 7;
+    pub const UP1X: u64 = 8;
+    pub const UP2: u64 = 9;
+    pub const PET: u64 = 10;
+    pub const UP2X: u64 = 11;
+    pub const UP2X_70: u64 = 12;
+    pub const UP2X_40: u64 = 13;
+}
+/// Release 7.0 tile speeds are 5·s tiles/s; the movers take 1.5 × tiles/s.
+pub fn xml_speed(s: f32) -> f32 {
+    7.5 * s
+}
+/// Actors whose shots follow `encounter::attacks::lab_schedule`; gas, potions and Defense Turrets keep `World::lab_shots`.
+pub fn scheduled(kind: u16) -> bool {
+    matches!(
+        kind,
+        0x979 | 0x980..=0x983 | 0x12aa | 0x1e23..=0x1e25 | CREATION
+    )
+}
 /// Lab Table: the destructible chemistry table (a flask on a bench, 100 HP, no XP). Players broke "desk objects" in
 /// the Lab: https://web.archive.org/web/20261025211742/https://wikiwiki.jp/rmd/Mad%20Lab (comment 2013-04-22).
 pub const TABLE: u16 = 0x188b;
@@ -37,36 +69,58 @@ pub fn initial_condition(kind: u16) -> i32 {
     }
 }
 
+/// Base movement (the Ini or only state; `World::lab_movement` picks the others) and shot gate. Release 7.0 server
+/// data (early 2013), madLab.xml; `lab_schedule` holds the scheduled shooters' real cadences and ranges.
 pub fn profile(kind: u16) -> Profile {
     let (motion, speed, interval, range) = match kind {
         HEXXER | DEHEXXER | BUBBLE | TESLA | TABLE => (Motion::Stationary, 0., 0, 0.),
-        // H Creation Wave range 11.25: https://web.archive.org/web/20261025211809/https://wikiwiki.jp/rmd/Horrific%20Creation; wander, speed and cadence are reconstruction.
+        // FirstNormal/Normal: StayCloseToSpawn 3.85, then Wander .45 (the Follow after it never runs in its bucket).
         CREATION => (
-            Motion::WanderHome { radius: 3. },
-            nr_speed(0.5),
-            1000,
-            11.25,
+            Motion::WanderHome { radius: 3.85 },
+            xml_speed(0.45),
+            650,
+            6.,
         ),
-        BOSS => (Motion::WanderHome { radius: 5. }, nr_speed(0.5), 0, 12.),
+        // Phase1/FinalState: Follow (acquire 8, range 4, 3 s on, 4 s off) at .9, else Wander .6 (.8 in FinalState).
+        BOSS => (
+            Motion::Follow {
+                sight: 8.,
+                stop: 4.,
+                idle: xml_speed(0.6),
+                duration: 3000,
+                cooldown: 4000,
+            },
+            xml_speed(0.9),
+            0,
+            5.,
+        ),
         0x978 => (Motion::Stationary, 0., 50, 30.),
         // Turrets fire "constantly" (常時): https://web.archive.org/web/20261025211742/https://wikiwiki.jp/rmd/Mad%20Lab. The
         // acid-room screenshot on the wiki page last updated for 123.5.1 (image 9ol81, `tuning` link) holds 20 Green Stars
         // in 12 turret rows; a 4 tiles/s star crosses its 10-tile view in 2.5 s from either wall, so each turret fires
         // about every 3 s (estimate from one frame). Each keeps its own beat: `turret_beat`.
         0x990 | 0x991 => (Motion::Stationary, 0., 3000, 32.),
-        0x993..=0x996 => (Motion::Stationary, 0., 1000, 30.),
-        0x12aa => (Motion::Stationary, 0., 1000, 10.),
-        0x980 | 0x1e24 => (
-            Motion::Chase {
-                sight: 10.,
-                stop: 1.,
+        // Red Gas Spawner SpawnGas: an 18-shot ring every 2 s.
+        0x993..=0x996 => (Motion::Stationary, 0., 2000, 30.),
+        0x12aa => (Motion::Stationary, 0., 1000, 8.),
+        // Ini states: Rampage Cyborg Wander .4, Escaped Experiments .9, Enforcer .6, Crusher .4.
+        0x980 | 0x1e24 => (Motion::Wander, xml_speed(0.4), 750, 4.5),
+        0x981 | 0x1e23 => (Motion::Wander, xml_speed(0.9), 500, 7.),
+        0x982 => (Motion::Wander, xml_speed(0.6), 1500, 8.5),
+        0x983 => (Motion::Wander, xml_speed(0.4), 1000, 9.),
+        // Mini Bot: Follow (acquire 8, range 5, 2 s on, 2.6 s off) at .9, else Wander .6; `lab_movement` adds the leash.
+        0x979 | 0x1e25 => (
+            Motion::Follow {
+                sight: 8.,
+                stop: 5.,
+                idle: xml_speed(0.6),
+                duration: 2000,
+                cooldown: 2600,
             },
-            nr_speed(0.6),
-            800,
-            10.,
+            xml_speed(0.9),
+            1500,
+            6.,
         ),
-        0x981 | 0x1e23 => (Motion::Wander, nr_speed(0.5), 800, 10.),
-        0x979 | 0x1e25 | 0x982 | 0x983 => (Motion::Wander, nr_speed(0.5), 1000, 10.),
         _ => panic!("unregistered Mad Lab actor {kind:#x}"),
     };
     Profile {
@@ -140,8 +194,14 @@ pub mod tuning {
     /// Lab Tables per table room, drawn from its table slots: tables were rare, as 2012 players remember it (estimate;
     /// no 2012 frame examined shows one).
     pub const TABLES: RangeInclusive<usize> = 0..=2;
-    /// Enemies per room, as in the previous layout.
-    pub const PACK: usize = 4;
+    /// Enemy groups per room: the walled rooms of Release 7.0 server data (early 2013), dungeons.xml (Mad Lab). Each
+    /// group adds at most one (chance, kind, least, most), chosen by one roll; the XML's Spider Webs are left out.
+    pub const PACK: [&[(f64, u16, usize, usize)]; 4] = [
+        &[(1., 0x979, 2, 3)],
+        &[(0.5, 0x980, 2, 4), (0.5, 0x981, 1, 2)],
+        &[(0.5, 0x982, 1, 2), (0.5, 0x983, 1, 2)],
+        &[(0.07, 0x982, 1, 2), (0.1, 0x983, 1, 1)],
+    ];
     /// Largest layout: the wiki map spans 218x189 tiles, 2012-10-09 about 270x255; larger plans are redrawn.
     pub const MAX_EXTENT: i32 = 280;
     /// The layout's bounding box is centred in this square world.
@@ -635,9 +695,9 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
     for list in slots.iter_mut().chain(&mut floors).chain(&mut wet) {
         list.retain(|&q| map.cells[at(q)].object.is_none());
     }
-    // A few Lab Tables on the table rooms' table slots; the other slots stay floor. Then the previous rule's four
-    // random enemies per room: dry floor first, vat-filled rooms (the L room) fall back to vat tiles. The acid room
-    // holds only its turrets: no enemy stands in it on the 123.5.1 wiki screenshot (image 9ol81, `tuning` link) or in
+    // A few Lab Tables on the table rooms' table slots; the other slots stay floor. Then each room's `PACK`: dry floor
+    // first, vat-filled rooms (the L room) fall back to vat tiles. The acid room holds only its turrets: no enemy
+    // stands in it on the 123.5.1 wiki screenshot (image 9ol81, `tuning` link) or in
     // https://www.youtube.com/watch?v=xyUiQewDLg8 (2012-09-16) t=58-92.
     for (i, n) in nodes.iter().enumerate() {
         if matches!(n.name, "start" | "boss") {
@@ -650,19 +710,21 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
         for &q in &slots[i][..tables] {
             map.cells[at(q)].object = Some(TABLE);
         }
-        let spots: Vec<_> = floors[i]
-            .iter()
-            .chain(&slots[i][tables..])
-            .chain(&wet[i])
-            .copied()
-            .take(if n.name == "acid" { 0 } else { PACK * n.rooms })
-            .collect();
-        for q in spots {
-            map.cells[at(q)].object = Some(
-                *[0x979, 0x980, 0x981, 0x982, 0x983]
-                    .choose(&mut rng)
-                    .unwrap(),
-            );
+        let mut pack = Vec::new();
+        for _ in 0..if n.name == "acid" { 0 } else { n.rooms } {
+            for group in PACK {
+                let mut roll: f64 = rng.r#gen();
+                if let Some(&(_, kind, least, most)) = group.iter().find(|(chance, ..)| {
+                    roll -= chance;
+                    roll < 0.
+                }) {
+                    pack.extend(std::iter::repeat_n(kind, rng.gen_range(least..=most)));
+                }
+            }
+        }
+        let spots = floors[i].iter().chain(&slots[i][tables..]).chain(&wet[i]);
+        for (&q, kind) in spots.zip(pack) {
+            map.cells[at(q)].object = Some(kind);
         }
     }
     // A pool actor acts on the 3x3 tiles round it (world::lab_step): cover every open vat tile, preferring actors
@@ -736,14 +798,12 @@ mod tests {
     fn inside(r: Rect, (x, y): (i32, i32)) -> bool {
         (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y)
     }
-    /// Cells reachable from spawn; enemies (coils included) count as passable, Emergency Walls only when `open`.
+    /// Cells reachable from spawn; enemies (coils included) count as passable, door walls only when `open`.
     fn reach(content: &Content, map: &Map, open: bool) -> Vec<bool> {
         let walk = |c: &Cell| {
             content.grounds[&c.ground] > 0.
                 && c.object.is_none_or(|k| {
-                    !content.objects[&k].blocks
-                        || content.objects[&k].enemy
-                        || (open && k == EMERGENCY)
+                    !content.objects[&k].blocks || content.objects[&k].enemy || (open && k == DOOR)
                 })
         };
         let (sx, sy) = map.spawns[0];
@@ -837,7 +897,7 @@ mod tests {
                     assert!(!o.rect.overlaps(n.rect), "seed {seed}: overlap");
                 }
             }
-            // Every floor cell is reachable once the Emergency Walls fall; Dr Terrible and the Creation too.
+            // Every floor cell is reachable once the door walls fall; Dr Terrible and the Creation too.
             let all = reach(&content, &map, true);
             let walkable = |c: &Cell| {
                 content.grounds[&c.ground] > 0.
@@ -857,7 +917,7 @@ mod tests {
                 "seed {seed}: H room open"
             );
             assert!(creation.1 < dr.1 - 11 && (creation.0 - dr.0).abs() <= 1);
-            let walls = find(&map, EMERGENCY);
+            let walls = find(&map, DOOR);
             assert!(
                 walls.len() == 4
                     && walls
@@ -914,6 +974,7 @@ mod tests {
     #[test]
     fn lab_acid_room_holds_only_its_turrets() {
         let content = Content::load(std::path::Path::new("data")).unwrap();
+        let (mut rooms, mut total) = (0, 0);
         for seed in 0..32 {
             let (map, nodes, _) = build(&content, seed).unwrap();
             let acid = nodes.iter().find(|n| n.name == "acid").unwrap().rect;
@@ -927,24 +988,41 @@ mod tests {
                 enemies.is_empty(),
                 "seed {seed}: {enemies:x?} in the acid room"
             );
-            // Every other room still gets its pack.
+            // Every other room gets its walled-room pack: 2-3 Mini Bots, 2-4 Cyborgs or 1-2 Experiments, 1-2 Enforcers
+            // or Crusher Abominations, now and then 1-2 more Enforcers or a Crusher.
             for n in nodes
                 .iter()
                 .filter(|n| !matches!(n.name, "start" | "boss" | "acid"))
             {
-                let pack = (0..map.cells.len() as i32)
+                let mut kinds = BTreeMap::<u16, usize>::new();
+                for (x, y) in (0..map.cells.len() as i32)
                     .map(|i| (i % map.width, i / map.width))
                     .filter(|&q| inside(n.rect, q))
-                    .filter(|&(x, y)| {
-                        matches!(
-                            map.cells[(y * map.width + x) as usize].object,
-                            Some(0x979..=0x983)
-                        )
-                    })
-                    .count();
-                assert_eq!(pack, tuning::PACK * n.rooms, "seed {seed}: {}", n.name);
+                {
+                    if let Some(k @ (0x979 | 0x980..=0x983)) =
+                        map.cells[(y * map.width + x) as usize].object
+                    {
+                        *kinds.entry(k).or_default() += 1;
+                    }
+                }
+                let count = |k| kinds.get(&k).copied().unwrap_or(0);
+                let pack: usize = kinds.values().sum();
+                assert!(
+                    (2 * n.rooms..=3 * n.rooms).contains(&count(0x979)),
+                    "seed {seed}: {kinds:x?}"
+                );
+                assert!(
+                    (4 * n.rooms..=11 * n.rooms).contains(&pack),
+                    "seed {seed}: {}",
+                    n.name
+                );
+                rooms += n.rooms;
+                total += pack;
             }
         }
+        // About 6.45 a room on average (Release 7.0 walled rooms), not 4.
+        let mean = total as f64 / rooms as f64;
+        assert!((5.5..7.5).contains(&mean), "{mean}");
     }
 
     #[test]

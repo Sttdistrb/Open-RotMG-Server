@@ -157,6 +157,15 @@ impl World {
             }
             return Ok(Some(schedule));
         }
+        if crate::dungeon::lab::ROSTER.contains(&e.kind) {
+            return Ok(attacks::lab_schedule(
+                e.kind,
+                e.stage.unwrap_or(0),
+                e.hp,
+                self.content.objects[&e.kind].hp,
+                elapsed,
+            ));
+        }
         if e.kind == 0x651 {
             return Ok(Some(crate::encounter::white_demon_schedule(elapsed)));
         }
@@ -361,16 +370,7 @@ impl World {
         );
         let heading = (target.y - e.pos.y).atan2(target.x - e.pos.x);
         if crate::dungeon::lab::ROSTER.contains(&kind) {
-            let mut shots = self.lab_shots(id, target);
-            if matches!(kind, 0x980 | 0x981 | 0x1e23 | 0x1e24) {
-                self.predict_enemy_shots(
-                    id,
-                    target,
-                    &mut shots,
-                    |index| if index < 2 { 1. } else { 0. },
-                )?;
-            }
-            Ok(shots)
+            Ok(self.lab_shots(id))
         } else if crate::dungeon::trench::ROSTER.contains(&kind) {
             self.ocean_shots(id, target)
         } else if e.quest.is_some() && !crate::endgame::HEROES.contains(&kind) {
