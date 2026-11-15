@@ -690,6 +690,51 @@ async fn horrific_creation_guarantees_defense_potion_to_each_contributor() {
 }
 
 #[test]
+fn dr_terrible_bags_take_the_colour_of_their_highest_bag_type() {
+    // A bag shows its items' highest BagType (0 brown, 1 purple, 2 cyan, 3 blue, 4 white), Loots.cs ShowBag:
+    // https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/logic/loot/Loots.cs.
+    // A white-bag item (the Wine Cellar Incantation) turns Dr Terrible's bag white. The Scepter of Fulmination is a
+    // cyan-bag item (BagType 2 in the 123.5.1 client data), so beside his blue Wisdom it shows blue.
+    let (mut w, _) = arena();
+    let character = super::movement_tests::fixture(0x18, false)
+        .0
+        .players
+        .values()
+        .next()
+        .unwrap()
+        .character
+        .clone();
+    let id = w.enter(character, None).unwrap();
+    let boss = w.actors().find(|e| e.kind == lab::BOSS).unwrap().id;
+    let contributor = w.players[&id].character.id;
+    w.entities
+        .get_mut(&boss)
+        .unwrap()
+        .damage
+        .insert(contributor, 1);
+    let boss = w.entities[&boss].clone();
+    let (mut white, mut scepter) = (false, false);
+    for _ in 0..5000 {
+        w.lab_loot(&boss).unwrap();
+        for bag in w.bag_expiry.keys().copied().collect::<Vec<_>>() {
+            let bag = w.remove_entity(bag);
+            let has = |item: i32| bag.items.contains(&item);
+            if has(crate::endgame::INCANTATION.into()) {
+                assert_eq!(bag.kind, 0x509);
+                white = true;
+            } else if has(0xc30) {
+                assert_eq!(bag.kind, if has(0xa35) { 0x508 } else { 0x507 });
+                scepter = true;
+            }
+        }
+        if white && scepter {
+            return;
+        }
+    }
+    panic!("no Wine Cellar Incantation or Scepter of Fulmination in 5000 of Dr Terrible's bags");
+}
+
+#[test]
 fn lab_pool_remedy_is_actor_driven_source_aware_and_player_local() {
     let (mut w, first) = super::movement_tests::fixture(0xa7, false);
     let pool = condition::bit(condition::HEXED) | condition::bit(condition::SPEEDY) | STUNNED;
