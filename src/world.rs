@@ -387,7 +387,7 @@ pub struct Player {
     tiles: BTreeSet<(i16, i16)>,
     tile_updates: Vec<(i16, i16, u8)>,
     tile_scan: Option<(i32, i32)>,
-    sight_tiles: Option<BTreeSet<(i16, i16)>>,
+    sight_tiles: Option<sight::Sight>,
     view_tiles: std::cell::RefCell<view::Terrain>,
     pub death_started: bool,
     death_lifetime: Option<crate::store::FameLifetime>,
@@ -4154,10 +4154,13 @@ impl World {
         self.entities_near(pos, PLAYER_VIEW_RADIUS)
             .filter(|e| e.accessible(player.character.account))
             .filter(|e| {
-                player
-                    .sight_tiles
-                    .as_ref()
-                    .is_none_or(|sight| sight.contains(&(e.pos.x as i16, e.pos.y as i16)))
+                player.sight_tiles.as_ref().is_none_or(|sight| {
+                    let tile = (e.pos.x as i16, e.pos.y as i16);
+                    // Walls and other static scenery stay on the client once their tile is revealed, like the tile.
+                    sight.contains(&tile)
+                        || (self.content.objects[&e.kind].static_object
+                            && player.tiles.contains(&tile))
+                })
             })
             .map(|e| e.id)
             .chain(quest)
@@ -4186,13 +4189,16 @@ impl World {
         let rescan = initial || self.players[&id].tile_scan != Some(center);
         if rescan {
             // Selected bookshelves carry BlocksSight; keep unopened rooms undiscovered: https://github.com/OpenRotMG/Open-RotMG-Client/blob/4d171652c410fe4da26065b79441d1c0c2da9f94/client.swf
-            let sight = self.room_sight_world().then(|| self.room_sight(center));
+            let casting = crate::performance::Measure::start();
+            let sight = self.sight_from(center);
             if let Some(sight) = &sight {
+                self.performance.borrow_mut().work("sight", casting);
                 tracing::debug!(
                     player = id,
-                    tiles = sight.len(),
+                    tiles = sight.count(),
                     world = %self.name,
-                    "room sight recalculated"
+                    visibility = ?self.visibility(),
+                    "sight recalculated"
                 );
             }
             self.players.get_mut(&id).unwrap().sight_tiles = sight;
@@ -4208,23 +4214,25 @@ impl World {
         added.sort_by_key(|entity| (*entity != id, *entity));
         let dropped: Vec<i32> = previous.difference(&visible).copied().collect();
         let mut tiles = Vec::new();
-        for y in ((pos.y as i32 - 20).max(0))..=(pos.y as i32 + 20).min(self.map.height - 1) {
-            for x in ((pos.x as i32 - 20).max(0))..=(pos.x as i32 + 20).min(self.map.width - 1) {
-                let dx = x - pos.x as i32;
-                let dy = y - pos.y as i32;
-                if rescan
-                    && dx * dx + dy * dy <= 20 * 20
-                    && !self.players[&id].tiles.contains(&(x as i16, y as i16))
-                    && self.players[&id]
-                        .sight_tiles
-                        .as_ref()
-                        .is_none_or(|sight| sight.contains(&(x as i16, y as i16)))
-                {
-                    tiles.push((
-                        x as i16,
-                        y as i16,
-                        self.map.cells[(y * self.map.width + x) as usize].ground,
-                    ));
+        if rescan {
+            let r = self.sight_radius();
+            let p = &self.players[&id];
+            for y in ((pos.y as i32 - r).max(0))..=(pos.y as i32 + r).min(self.map.height - 1) {
+                for x in ((pos.x as i32 - r).max(0))..=(pos.x as i32 + r).min(self.map.width - 1) {
+                    let dx = x - pos.x as i32;
+                    let dy = y - pos.y as i32;
+                    if dx * dx + dy * dy <= r * r
+                        && !p.tiles.contains(&(x as i16, y as i16))
+                        && p.sight_tiles
+                            .as_ref()
+                            .is_none_or(|sight| sight.contains(&(x as i16, y as i16)))
+                    {
+                        tiles.push((
+                            x as i16,
+                            y as i16,
+                            self.map.cells[(y * self.map.width + x) as usize].ground,
+                        ));
+                    }
                 }
             }
         }
