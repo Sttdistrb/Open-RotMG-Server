@@ -485,7 +485,8 @@ mod tests {
         let outside = world.players[&player].pos;
         assert!(
             !world
-                .room_sight((outside.x as i32, outside.y as i32))
+                .sight_from((outside.x as i32, outside.y as i32))
+                .unwrap()
                 .contains(&tile)
         );
         assert_ne!(world.quest_target(player), Some(marker));
