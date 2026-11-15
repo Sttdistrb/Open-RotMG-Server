@@ -704,15 +704,42 @@ fn native_berserk_shots_survive_position_correction() {
 }
 
 #[test]
-fn ocean_trench_advertises_player_teleports_without_enabling_restricted_worlds() {
+fn every_dungeon_but_the_oryx_worlds_advertises_player_teleports() {
+    // Release 7.0 server data (early 2013): only the oryx.xml worlds carry NoPlayerTeleport.
+    let open = [
+        "Pirate Cave",
+        "Snake Pit",
+        "Sprite World",
+        "Undead Lair",
+        "Abyss of Demons",
+        "Ocean Trench",
+        "Spider Den",
+        "Mad Lab",
+        "Forbidden Jungle",
+        "Manor of the Immortals",
+        "Beachzone",
+        "Davy Jones's Locker",
+        "Tomb of the Ancients",
+    ];
+    let closed = [
+        "Oryx's Castle",
+        "Oryx's Chamber",
+        "Wine Cellar",
+        "Vault",
+        "Tutorial",
+    ];
+    assert!(crate::dungeon::DUNGEONS.iter().all(|d| open.contains(&d.2)));
+    assert!(
+        crate::endgame::DUNGEONS
+            .iter()
+            .all(|d| closed.contains(&d.2))
+    );
     let (mut world, _) = fixture(0x18, false);
-    for (name, allowed) in [
-        ("Ocean Trench", true),
-        ("Spider Den", true),
-        ("Tomb of the Ancients", true),
-        ("Vault", false),
-        ("Tutorial", false),
-    ] {
+    for (name, allowed) in open
+        .map(|n| (n, true))
+        .into_iter()
+        .chain(closed.map(|n| (n, false)))
+    {
         world.name = name.into();
         assert_eq!(world.allow_teleport(), allowed, "{name}");
         let packet = world.map_info();

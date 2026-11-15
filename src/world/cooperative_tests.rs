@@ -50,6 +50,40 @@ fn spider_den_teleport_requires_an_eligible_observed_target() {
 }
 
 #[test]
+fn sight_limits_blinks_but_not_teleports_to_players() {
+    // Every player in the world is on the minimap (`World::updates`), so a teleport reaches a player out of sight
+    // behind a wall; a blink lands only on a tile in sight.
+    let (fixture, sender) = movement_tests::fixture(0x18, false);
+    let mut map = (*fixture.map).clone();
+    for y in 0..map.height {
+        map.cells[(y * map.width + 12) as usize].ground = 0xff;
+    }
+    let destination = Pos { x: 14.5, y: 8.5 };
+    let content = fixture.content.clone();
+    let mut d =
+        Directory::test_with_seed(std::path::Path::new("data"), content.clone(), 16, 910).unwrap();
+    for name in [
+        crate::dungeon::lab::NAME,
+        crate::dungeon::davy::NAME,
+        "Manor of the Immortals",
+    ] {
+        let mut w = World::new(content.clone(), Arc::new(map.clone())).unwrap();
+        w.name = name.into();
+        let mut character = fixture.players[&sender].character.clone();
+        let sender = w.enter(character.clone(), None).unwrap();
+        (character.id, character.account) = (2, 2);
+        let target = w.enter(character, None).unwrap();
+        w.players.get_mut(&target).unwrap().pos = destination;
+        w.updates(sender, true).unwrap();
+        super::sight::tests::refused(&mut w, sender, 0xa5a, destination);
+        d.teleports.clear();
+        d.worlds.insert(-2, w);
+        let receipt = d.teleport(sender, target, Instant::now()).unwrap();
+        assert_eq!(receipt.position.distance(destination), 0., "{name}");
+    }
+}
+
+#[test]
 fn manor_advertises_player_teleport_in_mapinfo() {
     let (mut world, _) = movement_tests::fixture(0x18, false);
     world.name = "Manor of the Immortals".into();
