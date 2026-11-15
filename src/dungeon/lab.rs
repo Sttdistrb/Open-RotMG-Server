@@ -196,6 +196,8 @@ pub mod tuning {
     pub const TABLES: RangeInclusive<usize> = 0..=2;
     /// Enemy groups per room: the walled rooms of Release 7.0 server data (early 2013), dungeons.xml (Mad Lab). Each
     /// group adds at most one (chance, kind, least, most), chosen by one roll; the XML's Spider Webs are left out.
+    /// One pack per template: the generator rolls a room's Enemies once per placed room and joins rooms by 4-wide
+    /// hallways (Min/MaxHallwayWidth 4), so the cluster and the pair, whose cells share 3-wide pools, are one room each.
     pub const PACK: [&[(f64, u16, usize, usize)]; 4] = [
         &[(1., 0x979, 2, 3)],
         &[(0.5, 0x980, 2, 4), (0.5, 0x981, 1, 2)],
@@ -711,15 +713,13 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
             map.cells[at(q)].object = Some(TABLE);
         }
         let mut pack = Vec::new();
-        for _ in 0..if n.name == "acid" { 0 } else { n.rooms } {
-            for group in PACK {
-                let mut roll: f64 = rng.r#gen();
-                if let Some(&(_, kind, least, most)) = group.iter().find(|(chance, ..)| {
-                    roll -= chance;
-                    roll < 0.
-                }) {
-                    pack.extend(std::iter::repeat_n(kind, rng.gen_range(least..=most)));
-                }
+        for group in if n.name == "acid" { &[][..] } else { &PACK } {
+            let mut roll: f64 = rng.r#gen();
+            if let Some(&(_, kind, least, most)) = group.iter().find(|(chance, ..)| {
+                roll -= chance;
+                roll < 0.
+            }) {
+                pack.extend(std::iter::repeat_n(kind, rng.gen_range(least..=most)));
             }
         }
         let spots = floors[i].iter().chain(&slots[i][tables..]).chain(&wet[i]);
@@ -988,8 +988,9 @@ mod tests {
                 enemies.is_empty(),
                 "seed {seed}: {enemies:x?} in the acid room"
             );
-            // Every other room gets its walled-room pack: 2-3 Mini Bots, 2-4 Cyborgs or 1-2 Experiments, 1-2 Enforcers
-            // or Crusher Abominations, now and then 1-2 more Enforcers or a Crusher.
+            // Every other template gets one walled-room pack, the 2x2 cluster and the pair too: 2-3 Mini Bots, 2-4
+            // Cyborgs or 1-2 Experiments, 1-2 Enforcers or Crusher Abominations, now and then 1-2 more Enforcers or a
+            // Crusher.
             for n in nodes
                 .iter()
                 .filter(|n| !matches!(n.name, "start" | "boss" | "acid"))
@@ -1007,16 +1008,9 @@ mod tests {
                 }
                 let count = |k| kinds.get(&k).copied().unwrap_or(0);
                 let pack: usize = kinds.values().sum();
-                assert!(
-                    (2 * n.rooms..=3 * n.rooms).contains(&count(0x979)),
-                    "seed {seed}: {kinds:x?}"
-                );
-                assert!(
-                    (4 * n.rooms..=11 * n.rooms).contains(&pack),
-                    "seed {seed}: {}",
-                    n.name
-                );
-                rooms += n.rooms;
+                assert!((2..=3).contains(&count(0x979)), "seed {seed}: {kinds:x?}");
+                assert!((4..=11).contains(&pack), "seed {seed}: {}", n.name);
+                rooms += 1;
                 total += pack;
             }
         }
