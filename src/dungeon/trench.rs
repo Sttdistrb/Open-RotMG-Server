@@ -85,10 +85,14 @@ pub fn validate(content: &Content, kind: u16) -> Result<()> {
 /// hallways 3-6 tiles long. The Wild Shadow wiki's example layout minimap (https://i.imgur.com/vTdbu.png, on
 /// https://web.archive.org/web/20130508110511/https://forums.wildshadow.com/wiki/realm-mad-god/ocean-trench, "Last
 /// updated: build 122.0.1") has 11 circles between the start and boss rooms and 7 side circles in 4 branches.
+/// The trench lays the main branch alone, as 2012 players remember it: one chain from the start room through the
+/// circles to the boss room, every hallway joining two rooms. The 2012 Wild Shadow wiki example map shows side
+/// branches, and 2012 minimaps a few short hallway stubs that lead nowhere (WFcQwMhz9SE t=105, ONyp1a7aN8s t=299 and
+/// t=550); neither is laid.
 pub const SIZE: i32 = 128;
 const PATH_CIRCLES: usize = 11;
-const SIDE_BRANCHES: usize = 4;
-const STUBS: usize = 3;
+/// Tuning: side branches of 1-2 circles off the main branch; 4 restores the Release 7.0 data and the wiki map.
+const SIDE_BRANCHES: usize = 0;
 
 /// Start room, as traced from the wiki minimap: a 17 x 17 rounded square whose 21-vent disc is the spawn (the vent
 /// disc and an arch five tiles north show in czYguQ9HzTc t=6), the Portal of Cowardice at `P`, the exit on the east.
@@ -363,24 +367,6 @@ impl Layout {
         self.add_hall(hall);
         Some(id)
     }
-    /// A dead-end hallway out of a circle: the 2012 minimaps show a few short stubs that lead nowhere
-    /// (WFcQwMhz9SE t=105, ONyp1a7aN8s t=299 and t=550).
-    fn stub(&mut self, rng: &mut StdRng, from: usize, d: (i32, i32)) -> bool {
-        let a = self.rooms[from];
-        let Shape::Circle(r) = a.shape else {
-            return false;
-        };
-        let length = rng.gen_range(3..=7);
-        let near = edge(r, 0);
-        let start = (a.x + d.0 * (near - 1), a.y + d.1 * (near - 1));
-        let end = (a.x + d.0 * (near + length), a.y + d.1 * (near + length));
-        let hall = rect(start, end);
-        if !self.hall_clear(hall, from, 2) {
-            return false;
-        }
-        self.add_hall(hall);
-        true
-    }
 }
 
 const DIRS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
@@ -430,6 +416,7 @@ fn layout(rng: &mut StdRng) -> Result<Layout> {
             continue;
         }
         // Each side branch tries a dozen circles for a free side, then may grow a second room.
+        #[allow(clippy::reversed_empty_ranges, reason = "SIDE_BRANCHES is tuned to 0")]
         for _ in 0..SIDE_BRANCHES {
             let circles: Vec<usize> = (0..l.rooms.len())
                 .filter(|i| matches!(l.rooms[*i].shape, Shape::Circle(_)))
@@ -453,17 +440,6 @@ fn layout(rng: &mut StdRng) -> Result<Layout> {
                 dirs.shuffle(rng);
                 let shape = circle(rng);
                 let _second = dirs.iter().find_map(|d| l.grow(rng, first, *d, shape));
-            }
-        }
-        let mut stubs = 0;
-        for _ in 0..60 {
-            if stubs == STUBS {
-                break;
-            }
-            let from = rng.gen_range(1..l.rooms.len());
-            let d = DIRS[rng.gen_range(0..4)];
-            if l.stub(rng, from, d) {
-                stubs += 1;
             }
         }
         return Ok(l);
@@ -710,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn trench_is_a_connected_branching_map_from_the_vent_disc_to_thessal() {
+    fn trench_is_a_connected_map_from_the_vent_disc_to_thessal() {
         let content = Content::load(std::path::Path::new("data")).unwrap();
         for seed in (0..48).chain([12351, u64::MAX]) {
             let map = generate(&content, seed).unwrap();
@@ -746,7 +722,7 @@ mod tests {
                     "seed {seed}"
                 );
             }
-            // 21 at the start, 4 at the boss lobe tips, 1-3 in each of at least 11 circles.
+            // 21 at the start, 4 at the boss lobe tips, 1-3 in each of the 11 circles.
             assert!(
                 count(VENT) >= 21 + 4 + 11,
                 "seed {seed}: {} vents",
@@ -797,42 +773,131 @@ mod tests {
     }
 
     #[test]
-    fn eleven_path_circles_and_up_to_four_side_branches_join_by_three_wide_hallways() {
-        let mut rng = StdRng::seed_from_u64(7);
-        for _ in 0..32 {
-            let l = layout(&mut rng).unwrap();
-            assert_eq!(
-                l.rooms
-                    .iter()
-                    .filter(|r| matches!(r.shape, Shape::Boss(_)))
-                    .count(),
-                1
-            );
-            assert_eq!(
-                l.rooms
-                    .iter()
-                    .filter(|r| matches!(r.shape, Shape::Start(_)))
-                    .count(),
-                1
-            );
-            let circles = l
-                .rooms
-                .iter()
-                .filter(|r| matches!(r.shape, Shape::Circle(_)))
-                .count();
+    fn trench_is_one_chain_of_eleven_circles_from_start_to_boss_with_no_dead_end_hallways() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        for seed in (0..256).chain([12351, u64::MAX]) {
+            // `generate` lays out its rooms from the same seeded stream first.
+            let l = layout(&mut StdRng::seed_from_u64(seed)).unwrap();
+            let map = generate(&content, seed).unwrap();
+            let shapes: Vec<Shape> = l.rooms.iter().map(|r| r.shape).collect();
+            assert_eq!(shapes.len(), PATH_CIRCLES + 2, "seed {seed}: room count");
+            assert!(matches!(shapes[0], Shape::Start(_)), "seed {seed}");
             assert!(
-                (PATH_CIRCLES..=PATH_CIRCLES + 8).contains(&circles),
-                "{circles}"
+                matches!(shapes[PATH_CIRCLES + 1], Shape::Boss(_)),
+                "seed {seed}"
             );
-            for h in &l.halls {
-                let w = (h.2 - h.0 + 1).min(h.3 - h.1 + 1);
-                assert_eq!(w, 3, "hall {h:?}");
+            for s in &shapes[1..=PATH_CIRCLES] {
+                assert!(
+                    matches!(s, Shape::Circle(r) if (6. ..=13.).contains(r)),
+                    "seed {seed}: {s:?}"
+                );
             }
-            for r in &l.rooms {
-                if let Shape::Circle(radius) = r.shape {
-                    assert!((6. ..=13.).contains(&radius));
+            assert_eq!(l.halls.len(), l.rooms.len() - 1, "seed {seed}: hallways");
+            for h in &l.halls {
+                assert_eq!(
+                    (h.2 - h.0 + 1).min(h.3 - h.1 + 1),
+                    3,
+                    "seed {seed}: hall {h:?}"
+                );
+            }
+            let seen = reachable(&map, map.spawns[0]);
+            assert!(
+                map.cells
+                    .iter()
+                    .zip(&seen)
+                    .all(|(c, s)| *s || c.ground != FLOOR),
+                "seed {seed}: unreachable floor"
+            );
+            // Floor in a room's footprint is that room's; the rest of the rendered floor is hallway.
+            let at = |x: i32, y: i32| (y * SIZE + x) as usize;
+            let mut owner = vec![None; map.cells.len()];
+            for (i, room) in l.rooms.iter().enumerate() {
+                for (x, y) in room.footprint() {
+                    if map.cells[at(x, y)].ground == FLOOR {
+                        owner[at(x, y)] = Some(i);
+                    }
                 }
             }
+            let hall =
+                |x: i32, y: i32| map.cells[at(x, y)].ground == FLOOR && owner[at(x, y)].is_none();
+            // The room reached walking straight along hallway from (x, y), or None where it ends in a wall.
+            let lane = |(mut x, mut y): (i32, i32), (dx, dy): (i32, i32)| {
+                while hall(x, y) {
+                    (x, y) = (x + dx, y + dy);
+                }
+                owner[at(x, y)]
+            };
+            let mut links = vec![Vec::new(); l.rooms.len()];
+            let mut done = vec![false; map.cells.len()];
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    if let Some(r) = owner[at(x, y)] {
+                        for (dx, dy) in DIRS {
+                            assert!(
+                                owner[at(x + dx, y + dy)].is_none_or(|o| o == r),
+                                "seed {seed}: rooms {r} and {:?} touch at ({x}, {y})",
+                                owner[at(x + dx, y + dy)]
+                            );
+                        }
+                    }
+                    if done[at(x, y)] || !hall(x, y) {
+                        continue;
+                    }
+                    // Flood one hallway: each of its tiles runs straight between two different rooms, and it touches
+                    // exactly those two.
+                    done[at(x, y)] = true;
+                    let (mut todo, mut ends) = (vec![(x, y)], Vec::new());
+                    while let Some(t) = todo.pop() {
+                        assert!(
+                            [(1, 0), (0, 1)].into_iter().any(|(dx, dy)| matches!(
+                                (lane(t, (dx, dy)), lane(t, (-dx, -dy))),
+                                (Some(a), Some(b)) if a != b
+                            )),
+                            "seed {seed}: dead-end hallway tile {t:?}"
+                        );
+                        for (dx, dy) in DIRS {
+                            let n = (t.0 + dx, t.1 + dy);
+                            if let Some(r) = owner[at(n.0, n.1)] {
+                                ends.push(r);
+                            } else if hall(n.0, n.1) && !done[at(n.0, n.1)] {
+                                done[at(n.0, n.1)] = true;
+                                todo.push(n);
+                            }
+                        }
+                    }
+                    ends.sort();
+                    ends.dedup();
+                    assert_eq!(
+                        ends.len(),
+                        2,
+                        "seed {seed}: hallway at ({x}, {y}) joins {ends:?}"
+                    );
+                    links[ends[0]].push(ends[1]);
+                    links[ends[1]].push(ends[0]);
+                }
+            }
+            for (i, s) in shapes.iter().enumerate() {
+                let degree = if matches!(s, Shape::Circle(_)) { 2 } else { 1 };
+                assert_eq!(
+                    links[i].len(),
+                    degree,
+                    "seed {seed}: room {i} {s:?} links {:?}",
+                    links[i]
+                );
+            }
+            // With those degrees, the one path out of the start room must pass every room and end at Thessal.
+            let mut path = vec![0];
+            while let Some(&next) = links[*path.last().unwrap()]
+                .iter()
+                .find(|r| !path.contains(r))
+            {
+                path.push(next);
+            }
+            assert_eq!(path.len(), l.rooms.len(), "seed {seed}: path {path:?}");
+            assert!(
+                matches!(shapes[*path.last().unwrap()], Shape::Boss(_)),
+                "seed {seed}"
+            );
         }
     }
 
