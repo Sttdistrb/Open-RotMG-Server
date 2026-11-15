@@ -90,6 +90,15 @@ const SANDSTONE: u8 = 0xe0;
 const CRACKED: u8 = 0xe1;
 const SAND_COVERED: u8 = 0xe2;
 const GOLD: u8 = 0xe4;
+/// Quicksand streaks (see `generate`): their share of the floor, the spacing of the cell grid whose borders they
+/// follow, and the warp and edge jitter of those borders, in tiles. Estimates fitted to 2012 footage.
+const STREAK_SHARE: f64 = 0.10;
+const STREAK_CELL: f32 = 56.;
+const STREAK_WARP: f32 = 5.;
+const STREAK_RAGGED: f32 = 1.5;
+/// A streak may reach at most half of a 10-tile hall, never all of it (owner rule). 2012 halls show 2-5 sinking tiles
+/// where a room's streak meets the hall: https://archive.org/details/youtube-Igu8lFDRHg0 t=112, 203, 721, 779.
+const HALL_STREAK: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Room {
@@ -317,6 +326,42 @@ fn value_noise(seed: u64, cell: i32) -> impl Fn(i32, i32) -> f32 {
         top + (bottom - top) * ty
     }
 }
+/// Worley F2 − F1 on a jittered `cell`-tile grid: near zero along the borders between neighbouring cells, which form a
+/// network of streaks meeting in Y and X joins. Sites keep 0.4 cells apart, so no cell is small enough to sink whole.
+/// Valid for points up to one cell outside the map.
+fn cell_borders(seed: u64, cell: f32) -> impl Fn(f32, f32) -> f32 {
+    let n = (SIZE as f32 / cell).ceil() as usize + 6;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let sites: Vec<(f32, f32)> = (0..n * n)
+        .map(|i| {
+            let (gx, gy) = ((i % n) as f32 - 3., (i / n) as f32 - 3.);
+            (
+                (gx + rng.gen_range(0.2..0.8)) * cell,
+                (gy + rng.gen_range(0.2..0.8)) * cell,
+            )
+        })
+        .collect();
+    move |x, y| {
+        let (gx, gy) = (
+            ((x / cell).floor() as i64 + 3) as usize,
+            ((y / cell).floor() as i64 + 3) as usize,
+        );
+        let (mut f1, mut f2) = (f32::MAX, f32::MAX);
+        for j in gy - 2..=gy + 2 {
+            for i in gx - 2..=gx + 2 {
+                let (sx, sy) = sites[j * n + i];
+                let d = (x - sx).hypot(y - sy);
+                if d < f1 {
+                    f2 = f1;
+                    f1 = d;
+                } else if d < f2 {
+                    f2 = d;
+                }
+            }
+        }
+        f2 - f1
+    }
+}
 fn index(x: i32, y: i32) -> usize {
     (y * SIZE + x) as usize
 }
@@ -455,24 +500,14 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
             }
         }
     }
-    // perlinMod Missing Tile contour bands and perlinProb Sand Covered / Cracked Sandstone on Sandstone, then cgNoise
-    // Quicksand patches on any floor. The reference noise functions are not public; scales are fitted to the curved,
-    // branching streaks of 2012 minimaps (estimate): https://archive.org/details/youtube-Igu8lFDRHg0 t=1980
+    // perlinMod Missing Tile contour bands and perlinProb Sand Covered / Cracked Sandstone on Sandstone. The reference
+    // noise functions are not public; scales are fitted to 2012 minimaps (estimate):
+    // https://archive.org/details/youtube-Igu8lFDRHg0 t=1980
     let bands = (
         value_noise(seed ^ 0x6261_6e64, 23),
         value_noise(seed ^ 0x7374_7265, 9),
     );
     let sand = value_noise(seed ^ 0x7361_6e64, 11);
-    let sinking = value_noise(seed ^ 0x7175_6963, 7);
-    let arena = placed[0].rect;
-    let (ax, ay) = arena.center();
-    // Quicksand takes the highest-noise eighth of the floor (estimate), so its share does not swing with the seed.
-    let mut levels: Vec<f32> = (0..SIZE * SIZE)
-        .filter(|&i| map.cells[i as usize].ground != 0xff)
-        .map(|i| sinking(i % SIZE, i / SIZE))
-        .collect();
-    levels.sort_by(f32::total_cmp);
-    let sinks = levels[levels.len() * 7 / 8];
     for y in 0..SIZE {
         for x in 0..SIZE {
             let cell = &mut map.cells[index(x, y)];
@@ -492,10 +527,90 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
                     SANDSTONE
                 };
             }
-            // The spawn and its portal stay firm.
-            if sinking(x, y) > sinks && (x - ax).abs().max((y - ay - 1).abs()) > 2 {
-                cell.ground = QUICKSAND;
+        }
+    }
+    // cgNoise Quicksand on any floor: the reference names no ground restriction, and its noise function is not public.
+    // In 2012 footage it lies in streaks 2-3 tiles wide that wind across rooms and branch in Y and X joins, over
+    // Sandstone, the Missing Tile sarcophagus rooms and the Gold treasure circle alike, on about a tenth of the floor
+    // outside the arena: https://archive.org/details/youtube-Igu8lFDRHg0 t=250, 379, 539, 1980 (2012-08-29) and
+    // https://www.youtube.com/watch?v=oyh-tQzquBA t=179 (2012-06-19). Here they follow the warped borders of a jittered
+    // cell grid, and the floor nearest those borders sinks up to a fixed share, so it does not swing with the seed
+    // (estimates).
+    let borders = cell_borders(seed ^ 0x7175_6963, STREAK_CELL);
+    let warp = (
+        value_noise(seed ^ 0x7761_7270, 13),
+        value_noise(seed ^ 0x7761_7271, 13),
+    );
+    let ragged = value_noise(seed ^ 0x7261_6767, 3);
+    let gap = |x: i32, y: i32| {
+        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+        borders(
+            fx + STREAK_WARP * (2. * warp.0(x, y) - 1.),
+            fy + STREAK_WARP * (2. * warp.1(x, y) - 1.),
+        ) + STREAK_RAGGED * ragged(x, y)
+    };
+    let arena = placed[0].rect;
+    let (ax, ay) = arena.center();
+    // Owner rules, not 2012 evidence: the spawn and its portal stay firm, and so do the hall into a treasure room and
+    // the floor of that room within 3 tiles of it.
+    let mut firm = vec![false; map.cells.len()];
+    for y in ay - 1..=ay + 3 {
+        for x in ax - 2..=ax + 2 {
+            firm[index(x, y)] = true;
+        }
+    }
+    for p in placed.iter().filter(|p| p.room == Room::Treasure) {
+        let (h, r) = (p.hall.expect("treasure hall"), p.rect);
+        for y in h.y0 - 3..=h.y1 + 3 {
+            for x in h.x0 - 3..=h.x1 + 3 {
+                let inside = |q: &Rect| (q.x0..=q.x1).contains(&x) && (q.y0..=q.y1).contains(&y);
+                if inside(&h) || inside(&r) {
+                    firm[index(x, y)] = true;
+                }
             }
+        }
+    }
+    let floor = map.cells.iter().filter(|c| c.ground != 0xff).count();
+    let mut levels = Vec::new();
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let i = index(x, y);
+            if map.cells[i].ground != 0xff && !firm[i] {
+                levels.push((gap(x, y), i));
+            }
+        }
+    }
+    levels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut sinking = vec![false; map.cells.len()];
+    for &(_, i) in levels.iter().take((floor as f64 * STREAK_SHARE) as usize) {
+        sinking[i] = true;
+    }
+    // A streak that would sink more than half of a hall is left out of that hall.
+    for h in placed.iter().filter_map(|p| p.hall) {
+        let along_x = h.y1 == h.y0 + 1;
+        let (a, b) = if along_x { (h.x0, h.x1) } else { (h.y0, h.y1) };
+        let slice = |s: i32| {
+            if along_x {
+                [index(s, h.y0), index(s, h.y1)]
+            } else {
+                [index(h.x0, s), index(h.x1, s)]
+            }
+        };
+        if (a..=b)
+            .filter(|&s| slice(s).iter().any(|&i| sinking[i]))
+            .count()
+            > HALL_STREAK
+        {
+            for s in a..=b {
+                for i in slice(s) {
+                    sinking[i] = false;
+                }
+            }
+        }
+    }
+    for (cell, sinks) in map.cells.iter_mut().zip(&sinking) {
+        if *sinks {
+            cell.ground = QUICKSAND;
         }
     }
     let (cx, cy) = arena.center();
@@ -734,15 +849,91 @@ mod tests {
                 .count();
             assert_eq!(objectives + treasure, 5);
             assert!(objectives >= 1);
-            // Quicksand patches cover roughly a tenth of the floor (estimate fitted to 2012 minimaps).
+        }
+    }
+
+    #[test]
+    fn quicksand_lies_in_streaks_off_whole_halls_and_treasure_doors() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        let (mut treasures, mut sunk_circles, mut sunk_sarcophagus_rooms) = (0, 0, 0);
+        let (mut sinking_total, mut near_firm) = (0, 0);
+        for seed in 0..40 {
+            let map = generate(&content, seed).unwrap();
+            let placed = layout(&mut rand::rngs::StdRng::seed_from_u64(seed)).unwrap();
+            let sinks = |x: i32, y: i32| map.cells[index(x, y)].ground == QUICKSAND;
+            // A tenth of the floor in every Tomb (2012 footage; before, the noisiest eighth). The arena's four pillars
+            // leave the floor after the pass, so the share can sit a hair above the target.
             let floor = map.cells.iter().filter(|c| c.ground != 0xff).count();
             let sinking = map.cells.iter().filter(|c| c.ground == QUICKSAND).count();
-            let share = sinking as f32 / floor as f32;
+            let share = sinking as f64 / floor as f64;
             assert!(
-                (0.07..0.17).contains(&share),
+                (0.09..=0.101).contains(&share),
                 "seed {seed}: quicksand {share}"
             );
+            // The spawn and its portal stay firm.
+            let (sx, sy) = (map.spawns[0].0 as i32, map.spawns[0].1 as i32);
+            assert!(
+                (sy - 2..=sy + 2).all(|y| (sx - 2..=sx + 2).all(|x| !sinks(x, y))),
+                "seed {seed}: quicksand at the spawn"
+            );
+            for p in &placed[1..] {
+                // A streak may reach into a hall, but never more than half of it.
+                let h = p.hall.unwrap();
+                let wet = if h.y1 == h.y0 + 1 {
+                    (h.x0..=h.x1)
+                        .filter(|&x| sinks(x, h.y0) || sinks(x, h.y1))
+                        .count()
+                } else {
+                    (h.y0..=h.y1)
+                        .filter(|&y| sinks(h.x0, y) || sinks(h.x1, y))
+                        .count()
+                };
+                assert!(
+                    wet <= HALL_STREAK,
+                    "seed {seed}: {wet} sinking tiles in {h:?}"
+                );
+                let r = p.rect;
+                let cells: Vec<(i32, i32)> = (r.y0..=r.y1)
+                    .flat_map(|y| (r.x0..=r.x1).map(move |x| (x, y)))
+                    .collect();
+                let sunk = cells.iter().any(|&(x, y)| sinks(x, y));
+                match p.room {
+                    Room::Treasure => {
+                        // The hall into a treasure room and the floor within 3 tiles of it stay firm.
+                        treasures += 1;
+                        assert_eq!(wet, 0, "seed {seed}: quicksand in a treasure hall");
+                        let door = |x: i32, y: i32| {
+                            (h.x0 - x).max(x - h.x1).max(h.y0 - y).max(y - h.y1) <= 3
+                        };
+                        assert!(
+                            cells.iter().all(|&(x, y)| !door(x, y) || !sinks(x, y)),
+                            "seed {seed}: quicksand at a treasure door"
+                        );
+                        sunk_circles += usize::from(sunk);
+                    }
+                    Room::Objective => sunk_sarcophagus_rooms += usize::from(sunk),
+                    _ => {}
+                }
+            }
+            // Streaks 2-3 tiles wide, not pools: firm ground lies within 2 tiles of almost every sinking tile (98 %
+            // over 100 seeds; 92 % for the old round patches).
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    if sinks(x, y) {
+                        sinking_total += 1;
+                        near_firm += usize::from(
+                            (y - 2..=y + 2).any(|y| (x - 2..=x + 2).any(|x| !sinks(x, y))),
+                        );
+                    }
+                }
+            }
         }
+        assert!(
+            near_firm as f64 >= 0.97 * sinking_total as f64,
+            "{near_firm} of {sinking_total} sinking tiles near firm ground"
+        );
+        // cgNoise has no ground restriction: streaks also cross the Missing Tile sarcophagus rooms and the Gold circle.
+        assert!(treasures > 0 && sunk_circles > 0 && sunk_sarcophagus_rooms > 0);
     }
 
     /// `TOMB_DUMP=dir [TOMB_SEEDS=a,b] cargo test --release dump_layouts -- --ignored` writes each seed's text map and
