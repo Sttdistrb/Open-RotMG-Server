@@ -1231,6 +1231,14 @@ mod tests {
                     })
                 });
                 assert_eq!(framed[i] > 0, pooled, "seed {seed}: {}", n.name);
+                // The walkway cross's six 3x3 green vats lie open in their frames, not under catwalk.
+                if n.name == "walkway_cross" {
+                    let green = (r.y..r.y + r.h)
+                        .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
+                        .filter(|&(x, y)| cell(x, y).ground == BAD_VAT && open(x, y))
+                        .count();
+                    assert_eq!(green, 54, "seed {seed}: walkway cross");
+                }
             }
         }
     }
@@ -1299,8 +1307,7 @@ mod tests {
         // The 123.5.1 client moves a player at the ground's Speed whatever object stands on the tile (Player.as reads
         // only the square's ground: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Rotmg123.5.1/src/com/company/assembleegameclient/objects/Player.as),
         // so a catwalk lies on a ground of normal speed with no damage that no pool acts on: the vat look-alikes Lab
-        // Bad/Good Vat No Slow under catwalks over vats, Bright Grass under the acid-room lattice, grate or floor under
-        // the walkway cross's plates.
+        // Bad/Good Vat No Slow under catwalks over vats, Bright Grass under the acid-room lattice.
         let content = Content::load(std::path::Path::new("data")).unwrap();
         for seed in 0..32 {
             let (map, ..) = build(&content, seed).unwrap();
@@ -1328,7 +1335,7 @@ mod tests {
     #[test]
     fn lab_walkways_are_2012_catwalks_whose_slats_turn_with_the_room() {
         // The L room's walkway (https://www.youtube.com/watch?v=s9XOYh8DJQ8 2012-10-09 t=21.5-23.5): plates along its
-        // edges and 3x3 blocks of slats, the slats running along the walkway; the walkway cross follows it.
+        // edges and 3x3 blocks of slats, the slats running along the walkway.
         let content = Content::load(std::path::Path::new("data")).unwrap();
         let kind = |name: &str| {
             content
@@ -1348,7 +1355,7 @@ mod tests {
             let (map, nodes, _) = build(&content, seed).unwrap();
             for n in nodes
                 .iter()
-                .filter(|n| matches!(n.name, "l_room" | "walkway_cross" | "cluster" | "pair"))
+                .filter(|n| matches!(n.name, "l_room" | "cluster" | "pair"))
             {
                 turned[n.shape.turns % 2] = true;
                 for (y, row) in n.shape.rows.iter().enumerate() {
@@ -1356,7 +1363,7 @@ mod tests {
                         let cell = &map.cells
                             [((n.rect.y + y as i32) * map.width + n.rect.x + x as i32) as usize];
                         let want = match c {
-                            'c' | 'n' | '=' | '_' | 'M' => plate,
+                            'c' | 'n' | 'M' => plate,
                             'v' => [v, h][n.shape.turns % 2],
                             'q' | 'p' => [h, v][n.shape.turns % 2],
                             _ => continue,

@@ -132,14 +132,6 @@
    "Lab Bad Vat No Slow",
    "Partial Vertical Catwalk"
   ],
-  "=": [
-   "Lab Grate Floor",
-   "Partial Catwalk"
-  ],
-  "_": [
-   "Lab Floor",
-   "Partial Catwalk"
-  ],
   "M": [
    "Metal Plates",
    "Partial Catwalk"
@@ -571,27 +563,27 @@
    "rows": [
     "        ##EEE###########        ",
     "        #............o.#        ",
-    "        E.=___=..=___=.#        ",
-    "        E.=vvv=..=vvv=.#        ",
-    "        #.=vvv=..=vvv=.#        ",
-    "#########.=vvv=..=vvv=.#########",
-    "#bbb.o....=___=..=___=...oo.bbb#",
-    "#bbb......=___=..=___=......bbb#",
-    "#bbbbbb...=___=..=___=...bbbbbb#",
-    "#bbbbbb...=vvv=..=vvv=...bbbbbb#",
-    "#bbbbbb...=vvv=..=vvv=...bbbbbb#",
-    "#bbbbbb...=vvv=..=vvv=...bbbbbb#",
-    "#bbbbbb...=___=..=___=...bbbbbb#",
-    "#bbb......=___=..=___=......bbb#",
-    "#bbb..o...=___=..=___=...o..bbb#",
-    "#########.=vvv=..=vvv=.#########",
-    "        #.=vvv=..=vvv=.#        ",
-    "        #.=vvv=..=vvv=.#        ",
-    "        #.=___=..=___=.#        ",
+    "        E.:...:..:...:.#        ",
+    "        E.:ggg:..:ggg:.#        ",
+    "        #.:ggg:..:ggg:.#        ",
+    "#########.:ggg:..:ggg:.#########",
+    "#bbb.o....:...:..:...:...oo.bbb#",
+    "#bbb......:...:..:...:......bbb#",
+    "#bbbbbb...:...:..:...:...bbbbbb#",
+    "#bbbbbb...:ggg:..:ggg:...bbbbbb#",
+    "#bbbbbb...:ggg:..:ggg:...bbbbbb#",
+    "#bbbbbb...:ggg:..:ggg:...bbbbbb#",
+    "#bbbbbb...:...:..:...:...bbbbbb#",
+    "#bbb......:...:..:...:......bbb#",
+    "#bbb..o...:...:..:...:...o..bbb#",
+    "#########.:ggg:..:ggg:.#########",
+    "        #.:ggg:..:ggg:.#        ",
+    "        #.:ggg:..:ggg:.#        ",
+    "        #.:...:..:...:.#        ",
     "        #..............#        ",
     "        ##EEE###########        "
    ],
-   "note": "wiki map (wing block re-centred over a 1-tile stitch seam); N and S doors as used there; its walkways are catwalks like the 2012 L room (plates over the grate columns and floor rows, slats over the 3x3 vat blocks); no frame of this room was found"
+   "note": "wiki map (wing block re-centred over a 1-tile stitch seam); N and S doors as used there; its six green vats are open and framed by hazard borders, like the framed vats of the other 2012 vat rooms (t0f0_BWpBtw 2012-09-08 t=946-990), as 2012 players remember this room; no frame of this room was found"
   },
   "maze": {
    "ports": [
