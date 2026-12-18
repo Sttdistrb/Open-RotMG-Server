@@ -352,6 +352,18 @@ impl World {
             let e = self.entities.get_mut(&id).unwrap();
             e.stage = Some(stage);
             e.size = [150, 150, 175, 200][stage as usize];
+        } else if matches!(kind, 0x990 | 0x991) {
+            // Keep each turret on its own beat: the shot due (cooldown less half an interval, or now before the first
+            // shot and once the turret has idled past it) moves to the turret's next beat.
+            let interval = lab::profile(kind).interval;
+            let beat = lab::turret_beat(kind, e.home.y as i32, interval);
+            let e = self.entities.get_mut(&id).unwrap();
+            let due = if e.next_shot == 0 || e.next_shot + interval / 2 < self.now {
+                self.now
+            } else {
+                e.next_shot.saturating_sub(interval / 2)
+            };
+            e.next_shot = due + (beat + interval - due % interval) % interval;
         } else if kind == lab::CREATION {
             let (stage, pos, home) = (e.stage, e.pos, e.home);
             let inside = |pool| {

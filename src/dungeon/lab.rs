@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use std::{collections::BTreeMap, sync::LazyLock};
 
+pub const NAME: &str = "Mad Lab";
 pub const BOSS: u16 = 0x976;
 pub const HEXXER: u16 = 0x1e15;
 pub const DEHEXXER: u16 = 0x1e16;
@@ -17,9 +18,12 @@ pub const BUBBLE: u16 = 0x1e22;
 pub const TESLA: u16 = 0x188a;
 pub const EMERGENCY: u16 = 0x18c2;
 pub const CREATION: u16 = 0x5e1c;
+/// Lab Table: the destructible chemistry table (a flask on a bench, 100 HP, no XP). Players broke "desk objects" in
+/// the Lab: https://web.archive.org/web/20261025211742/https://wikiwiki.jp/rmd/Mad%20Lab (comment 2013-04-22).
+pub const TABLE: u16 = 0x188b;
 pub const ROSTER: &[u16] = &[
     BOSS, 0x978, 0x979, 0x980, 0x981, 0x982, 0x983, 0x990, 0x991, 0x993, 0x994, 0x995, 0x996,
-    0x12aa, 0x1e23, 0x1e24, 0x1e25, HEXXER, DEHEXXER, BUBBLE, TESLA, CREATION,
+    0x12aa, 0x1e23, 0x1e24, 0x1e25, HEXXER, DEHEXXER, BUBBLE, TESLA, CREATION, TABLE,
 ];
 
 pub fn initial_condition(kind: u16) -> i32 {
@@ -35,7 +39,7 @@ pub fn initial_condition(kind: u16) -> i32 {
 
 pub fn profile(kind: u16) -> Profile {
     let (motion, speed, interval, range) = match kind {
-        HEXXER | DEHEXXER | BUBBLE | TESLA => (Motion::Stationary, 0., 0, 0.),
+        HEXXER | DEHEXXER | BUBBLE | TESLA | TABLE => (Motion::Stationary, 0., 0, 0.),
         // H Creation Wave range 11.25: https://web.archive.org/web/20261025211809/https://wikiwiki.jp/rmd/Horrific%20Creation; wander, speed and cadence are reconstruction.
         CREATION => (
             Motion::WanderHome { radius: 3. },
@@ -45,8 +49,11 @@ pub fn profile(kind: u16) -> Profile {
         ),
         BOSS => (Motion::WanderHome { radius: 5. }, nr_speed(0.5), 0, 12.),
         0x978 => (Motion::Stationary, 0., 50, 30.),
-        // Turrets fire "constantly" (常時): https://web.archive.org/web/20261025211742/https://wikiwiki.jp/rmd/Mad%20Lab; 1000ms is an estimate.
-        0x990 | 0x991 => (Motion::Stationary, 0., 1000, 32.),
+        // Turrets fire "constantly" (常時): https://web.archive.org/web/20261025211742/https://wikiwiki.jp/rmd/Mad%20Lab. The
+        // acid-room screenshot on the wiki page last updated for 123.5.1 (image 9ol81, `tuning` link) holds 20 Green Stars
+        // in 12 turret rows; a 4 tiles/s star crosses its 10-tile view in 2.5 s from either wall, so each turret fires
+        // about every 3 s (estimate from one frame). Each keeps its own beat: `turret_beat`.
+        0x990 | 0x991 => (Motion::Stationary, 0., 3000, 32.),
         0x993..=0x996 => (Motion::Stationary, 0., 1000, 30.),
         0x12aa => (Motion::Stationary, 0., 1000, 10.),
         0x980 | 0x1e24 => (
@@ -70,13 +77,21 @@ pub fn profile(kind: u16) -> Profile {
     }
 }
 
+/// When in its `interval` a Defense Turret at row `y` fires. On the 123.5.1 wiki screenshot (`profile`) neighbouring
+/// turrets fire at different times and only a few at once, so the room shows a stream rather than walls of stars.
+/// Rows step 11 of 27 slots (any 27 rows of a wall take distinct slots), the east wall 13 slots later (estimate).
+pub fn turret_beat(kind: u16, y: i32, interval: u64) -> u64 {
+    let slot = (i64::from(y) * 11 + if kind == 0x991 { 13 } else { 0 }).rem_euclid(27);
+    slot as u64 * interval / 27
+}
+
 pub fn validate(content: &Content, kind: u16) -> Result<()> {
     ensure!(
         ROSTER.contains(&kind),
         "unregistered Mad Lab actor {kind:#x}"
     );
     let indices: &[u8] = match kind {
-        HEXXER | DEHEXXER | BUBBLE | TESLA => &[],
+        HEXXER | DEHEXXER | BUBBLE | TESLA | TABLE => &[],
         CREATION => &[1, 4, 5, 6],
         0x980 | 0x1e24 => &[0, 1, 2],
         0x982 => &[0, 1],
@@ -122,9 +137,9 @@ pub mod tuning {
         ("pair", 1.0, 1),
         ("maze", 1.0, 1),
     ];
-    /// Tesla Coils per ordinary room, on the minimap's dark one-tile dots where the template has them (estimate:
-    /// coils are "placed all over"). The boss template adds four by its north wall.
-    pub const COILS: RangeInclusive<usize> = 1..=2;
+    /// Lab Tables per table room, drawn from its table slots: tables were rare, as 2012 players remember it (estimate;
+    /// no 2012 frame examined shows one).
+    pub const TABLES: RangeInclusive<usize> = 0..=2;
     /// Enemies per room, as in the previous layout.
     pub const PACK: usize = 4;
     /// Largest layout: the wiki map spans 218x189 tiles, 2012-10-09 about 270x255; larger plans are redrawn.
@@ -163,6 +178,8 @@ static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
 struct Shape {
     rows: Vec<Vec<char>>,
     ports: Vec<(char, i32)>,
+    /// Quarter turns: catwalk slats turn with the room (they run along a 2012 walkway).
+    turns: usize,
 }
 impl Shape {
     fn new(t: &Template, turns: usize) -> Shape {
@@ -183,7 +200,7 @@ impl Shape {
                 })
                 .collect();
         }
-        Shape { rows, ports }
+        Shape { rows, ports, turns }
     }
     fn size(&self) -> (i32, i32) {
         (self.rows[0].len() as i32, self.rows.len() as i32)
@@ -470,7 +487,7 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
         .iter()
         .map(|(&c, (g, o))| {
             let g = if g.is_empty() { EMPTY } else { ground(g)? };
-            let marker = matches!(o.as_str(), "" | "coil slot" | "spawn");
+            let marker = matches!(o.as_str(), "" | "table slot" | "vat field" | "spawn");
             let kind = if marker { None } else { Some(object(o)?) };
             Ok((c, (g, kind, o.as_str())))
         })
@@ -478,7 +495,10 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
     let floor = ground("Lab Floor")?;
     let plain = [floor, ground("Lab Grate Floor")?, ground("Metal Plates")?];
     let vats = [ground("Lab Bad Vat Rug")?, ground("Lab Good Vat Rug")?];
-    let equipment = object("Lab Equipment Wall")?;
+    let slats = [
+        object("Partial Horizontal Catwalk")?,
+        object("Partial Vertical Catwalk")?,
+    ];
     let blank = Cell {
         ground: EMPTY,
         object: None,
@@ -493,6 +513,7 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
         spawns: vec![],
     };
     let at = |(x, y): (i32, i32)| (y * WORLD + x) as usize;
+    let mut field = vec![false; map.cells.len()];
     let (mut slots, mut floors, mut wet) = (
         vec![vec![]; nodes.len()],
         vec![vec![]; nodes.len()],
@@ -505,13 +526,21 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
                 let &(ground, object, name) = tiles
                     .get(c)
                     .context("Mad Lab template uses an unknown legend character")?;
+                let object = object.map(|k| match slats.iter().position(|&s| s == k) {
+                    Some(i) => slats[(i + n.shape.turns) % 2],
+                    None => k,
+                });
                 map.cells[at(p)] = Cell {
                     ground,
                     object,
                     ..blank.clone()
                 };
                 match name {
-                    "coil slot" => slots[i].push(p),
+                    "table slot" => slots[i].push(p),
+                    "vat field" => {
+                        field[at(p)] = true;
+                        wet[i].push(p);
+                    }
                     "spawn" => {
                         map.cells[at(p)].region = 1;
                         map.spawns.push((p.0 as f32 + 0.5, p.1 as f32 + 0.5));
@@ -551,13 +580,65 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
             }
         }
     }
-    // Coils stand on the dark dots, else against a wall; then the previous rule's four random enemies per room. Dry
-    // floor goes first; vat-filled rooms (the L room) fall back to vat tiles.
-    let walled = |map: &Map, (x, y): (i32, i32)| {
-        [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
-            .into_iter()
-            .any(|q| matches!(map.cells[at(q)].object, Some(k) if k == WALL || k == equipment))
+    // Every open vat and acid pool is framed on the floor round it by MadLab Warning pieces whose stripes face it:
+    // https://www.youtube.com/watch?v=t0f0_BWpBtw&t=155 (2012-09-08) t=155-163 (south pool), t=946-990 (vat rooms);
+    // the room screenshot on the wiki page (`tuning`), image sAihx. Catwalks cover their tile, so a catwalk is floor.
+    // Vat fields (the start's Hexxer ring, the L room) have none: https://www.youtube.com/watch?v=s9XOYh8DJQ8 (2012-10-09)
+    // t=0-2, t=21.5-23.5. Each gas spawner stands in a frame of eight pieces: t0f0_BWpBtw t=940.
+    let pools = [vats[0], vats[1], ground("Liquid Evil")?];
+    let pieces = [
+        "U", "R", "D", "L", "Inner UR", "Inner UL", "Inner DR", "Inner DL", "UR", "UL", "DR", "DL",
+    ]
+    .iter()
+    .map(|piece| object(&format!("MadLab Warning {piece}")))
+    .collect::<Result<Vec<_>>>()?;
+    let pool = |map: &Map, (x, y): (i32, i32)| {
+        let c = &map.cells[at((x, y))];
+        pools.contains(&c.ground) && c.object.is_none() && !field[at((x, y))]
+            || c.object.is_some_and(|k| (0x993..=0x996).contains(&k))
     };
+    let mut borders = vec![];
+    for y in 1..WORLD - 1 {
+        for x in 1..WORLD - 1 {
+            let c = &map.cells[at((x, y))];
+            if c.object.is_some() || pools.contains(&c.ground) || content.grounds[&c.ground] <= 0. {
+                continue;
+            }
+            let near = |dx, dy| pool(&map, (x + dx, y + dy));
+            // Stripes on the side (or the two sides, or the corner) that touches the pool.
+            let piece = match (near(0, -1), near(1, 0), near(0, 1), near(-1, 0)) {
+                (true, false, false, false) => 0,
+                (false, true, false, false) => 1,
+                (false, false, true, false) => 2,
+                (false, false, false, true) => 3,
+                (true, true, false, false) => 4,
+                (true, false, false, true) => 5,
+                (false, true, true, false) => 6,
+                (false, false, true, true) => 7,
+                (false, false, false, false) => {
+                    match (near(1, -1), near(-1, -1), near(1, 1), near(-1, 1)) {
+                        (true, false, false, false) => 8,
+                        (false, true, false, false) => 9,
+                        (false, false, true, false) => 10,
+                        (false, false, false, true) => 11,
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            borders.push(((x, y), piece));
+        }
+    }
+    for ((x, y), piece) in borders {
+        map.cells[at((x, y))].object = Some(pieces[piece]);
+    }
+    for list in slots.iter_mut().chain(&mut floors).chain(&mut wet) {
+        list.retain(|&q| map.cells[at(q)].object.is_none());
+    }
+    // A few Lab Tables on the table rooms' table slots; the other slots stay floor. Then the previous rule's four
+    // random enemies per room: dry floor first, vat-filled rooms (the L room) fall back to vat tiles. The acid room
+    // holds only its turrets: no enemy stands in it on the 123.5.1 wiki screenshot (image 9ol81, `tuning` link) or in
+    // https://www.youtube.com/watch?v=xyUiQewDLg8 (2012-09-16) t=58-92.
     for (i, n) in nodes.iter().enumerate() {
         if matches!(n.name, "start" | "boss") {
             continue;
@@ -565,26 +646,16 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
         for list in [&mut slots[i], &mut floors[i], &mut wet[i]] {
             list.shuffle(&mut rng);
         }
-        let count = rng.gen_range(COILS);
-        let mut coils: Vec<_> = slots[i].iter().copied().take(count).collect();
-        let fallback: Vec<_> = floors[i]
-            .iter()
-            .chain(&wet[i])
-            .copied()
-            .filter(|&q| walled(&map, q))
-            .take(count - coils.len())
-            .collect();
-        coils.extend(fallback);
-        for &q in &coils {
-            map.cells[at(q)].object = Some(TESLA);
+        let tables = rng.gen_range(TABLES).min(slots[i].len());
+        for &q in &slots[i][..tables] {
+            map.cells[at(q)].object = Some(TABLE);
         }
         let spots: Vec<_> = floors[i]
             .iter()
-            .chain(slots[i].iter().skip(count))
+            .chain(&slots[i][tables..])
             .chain(&wet[i])
             .copied()
-            .filter(|q| !coils.contains(q))
-            .take(PACK * n.rooms)
+            .take(if n.name == "acid" { 0 } else { PACK * n.rooms })
             .collect();
         for q in spots {
             map.cells[at(q)].object = Some(
@@ -594,8 +665,8 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
             );
         }
     }
-    // A pool actor acts on the 3x3 tiles round it (world::lab_step): cover every vat tile, preferring actors whose
-    // 3x3 stays inside the vat.
+    // A pool actor acts on the 3x3 tiles round it (world::lab_step): cover every open vat tile, preferring actors
+    // whose 3x3 stays inside the vat. Catwalk tiles are floor and need none.
     let around =
         |(x, y): (i32, i32)| (-1..=1).flat_map(move |a| (-1..=1).map(move |b| (x + a, y + b)));
     for (vat, actor) in [
@@ -604,7 +675,12 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
     ] {
         let mut covered = vec![false; map.cells.len()];
         for i in 0..map.cells.len() {
-            if map.cells[i].ground != vat || covered[i] {
+            if map.cells[i].ground != vat
+                || covered[i]
+                || map.cells[i]
+                    .object
+                    .is_some_and(|k| content.objects[&k].protects_ground)
+            {
                 continue;
             }
             let t = (i as i32 % WORLD, i as i32 / WORLD);
@@ -712,22 +788,27 @@ mod tests {
                     .all(|n| count(n) == 1)
             );
             assert!(path[1..=2].iter().any(|&i| nodes[i].name == "l_room"));
-            // The L room's grate walkway joins its two doors without touching a vat.
+            // The L room's catwalk walkway joins its two doors without touching an open green vat.
             let l = nodes.iter().find(|n| n.name == "l_room").unwrap();
             let r = l.rect;
             let cell = |x: i32, y: i32| &map.cells[(y * map.width + x) as usize];
+            let free = |x: i32, y: i32| {
+                cell(x, y)
+                    .object
+                    .is_none_or(|k| !content.objects[&k].blocks)
+            };
             let doors: Vec<_> = (r.y..r.y + r.h)
                 .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
                 .filter(|&(x, y)| {
                     (x == r.x || y == r.y || x == r.x + r.w - 1 || y == r.y + r.h - 1)
-                        && cell(x, y).object.is_none()
+                        && free(x, y)
                         && cell(x, y).ground != 0xff
                 })
                 .collect();
             let dry = |x: i32, y: i32| {
                 (r.x..r.x + r.w).contains(&x)
                     && (r.y..r.y + r.h).contains(&y)
-                    && cell(x, y).object.is_none()
+                    && free(x, y)
                     && !matches!(cell(x, y).ground, 0xa9 | 0xff)
             };
             let mut seen = vec![doors[0]];
@@ -784,17 +865,84 @@ mod tests {
                         .all(|&(x, y)| y == dr.1 - 11 && (dr.0 - 1..=dr.0 + 2).contains(&x)),
                 "seed {seed}: neck"
             );
-            // One or two coils in every ordinary room, at least two on the boss room's walls.
+            // A Tesla Coil on every Lab Floor Power tile but the gas spawners' and nowhere else: as many per room as its
+            // template has dots, none in the start, L room and acid room.
+            let power = content
+                .ground_names
+                .iter()
+                .find(|(_, n)| *n == "Lab Floor Power")
+                .map(|(k, _)| *k)
+                .unwrap();
+            let coils = find(&map, TESLA);
+            assert!(coils.iter().all(|&(x, y)| cell(x, y).ground == power));
+            assert!(
+                (0..map.cells.len())
+                    .filter(|&i| map.cells[i].ground == power)
+                    .all(|i| matches!(map.cells[i].object, Some(TESLA | 0x993..=0x996))),
+                "seed {seed}: bare Lab Floor Power"
+            );
             for n in &nodes {
-                let coils = find(&map, TESLA)
-                    .into_iter()
-                    .filter(|&q| inside(n.rect, q))
-                    .count();
+                let dots: usize = LIBRARY.templates[n.name]
+                    .rows
+                    .iter()
+                    .map(|r| r.matches(['o', 'T']).count())
+                    .sum();
+                let mine = coils.iter().filter(|&&q| inside(n.rect, q)).count();
+                assert_eq!(mine, dots, "seed {seed}: {}", n.name);
                 match n.name {
-                    "start" => assert_eq!(coils, 0),
-                    "boss" => assert!(coils >= 2),
-                    _ => assert!(tuning::COILS.contains(&coils), "seed {seed}: {}", n.name),
+                    "start" | "l_room" | "acid" => assert_eq!(mine, 0),
+                    "boss" => {
+                        // Four under the north wall, two each side of the neck (x dr-1..dr+2), mirrored about it and
+                        // evenly spaced; none south of the room, in the entrance pool section.
+                        let mut xs: Vec<_> = coils
+                            .iter()
+                            .filter(|&&q| inside(n.rect, q))
+                            .map(|&(x, y)| {
+                                assert_eq!(y, dr.1 - 10, "seed {seed}: boss coil row");
+                                x - dr.0
+                            })
+                            .collect();
+                        xs.sort();
+                        assert_eq!(xs, [-8, -4, 5, 9], "seed {seed}: boss coils");
+                    }
+                    _ => assert!(mine > 0, "seed {seed}: {}", n.name),
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn lab_acid_room_holds_only_its_turrets() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        for seed in 0..32 {
+            let (map, nodes, _) = build(&content, seed).unwrap();
+            let acid = nodes.iter().find(|n| n.name == "acid").unwrap().rect;
+            let enemies: Vec<_> = (0..map.cells.len() as i32)
+                .map(|i| (i % map.width, i / map.width))
+                .filter(|&q| inside(acid, q))
+                .filter_map(|(x, y)| map.cells[(y * map.width + x) as usize].object)
+                .filter(|&k| content.objects[&k].enemy && !matches!(k, 0x990 | 0x991))
+                .collect();
+            assert!(
+                enemies.is_empty(),
+                "seed {seed}: {enemies:x?} in the acid room"
+            );
+            // Every other room still gets its pack.
+            for n in nodes
+                .iter()
+                .filter(|n| !matches!(n.name, "start" | "boss" | "acid"))
+            {
+                let pack = (0..map.cells.len() as i32)
+                    .map(|i| (i % map.width, i / map.width))
+                    .filter(|&q| inside(n.rect, q))
+                    .filter(|&(x, y)| {
+                        matches!(
+                            map.cells[(y * map.width + x) as usize].object,
+                            Some(0x979..=0x983)
+                        )
+                    })
+                    .count();
+                assert_eq!(pack, tuning::PACK * n.rooms, "seed {seed}: {}", n.name);
             }
         }
     }
@@ -900,6 +1048,302 @@ mod tests {
             assert!(near(HEXXER).len() >= 2 && near(HEXXER).iter().all(|q| q.0 < hx));
             assert!(near(DEHEXXER).len() >= 2 && near(DEHEXXER).iter().all(|q| q.0 > hx));
         }
+    }
+
+    /// A vat or acid tile no catwalk covers.
+    fn open(content: &Content, c: &Cell) -> bool {
+        matches!(c.ground, BAD_VAT | GOOD_VAT | 0xa8)
+            && c.object
+                .is_none_or(|k| !content.objects[&k].protects_ground)
+    }
+
+    #[test]
+    fn lab_frames_every_open_pool_with_hazard_borders() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        for seed in 0..32 {
+            let (map, nodes, _) = build(&content, seed).unwrap();
+            let cell = |x: i32, y: i32| &map.cells[(y * map.width + x) as usize];
+            // Green vat in the start and the L room is a field: no stripe faces it (touch leaves it out).
+            let field = |x, y| {
+                cell(x, y).ground == BAD_VAT
+                    && nodes
+                        .iter()
+                        .any(|n| matches!(n.name, "start" | "l_room") && inside(n.rect, (x, y)))
+            };
+            let open = |x, y| {
+                open(&content, cell(x, y)) && !field(x, y)
+                    || matches!(cell(x, y).object, Some(0x993..=0x996))
+            };
+            let mut framed = vec![0; nodes.len()];
+            for y in 1..map.height - 1 {
+                for x in 1..map.width - 1 {
+                    let c = cell(x, y);
+                    if open(x, y) || content.grounds[&c.ground] <= 0. {
+                        continue;
+                    }
+                    let touch: String = [('U', 0, -1), ('R', 1, 0), ('D', 0, 1), ('L', -1, 0)]
+                        .into_iter()
+                        .filter(|&(_, dx, dy)| open(x + dx, y + dy))
+                        .map(|(side, ..)| side)
+                        .collect();
+                    let piece = c
+                        .object
+                        .and_then(|k| content.objects[&k].name.strip_prefix("MadLab Warning "));
+                    let Some(piece) = piece else {
+                        // A free floor tile beside a pool on one side or two adjacent sides is always framed.
+                        assert!(
+                            c.object.is_some()
+                                || !matches!(
+                                    touch.as_str(),
+                                    "U" | "R" | "D" | "L" | "UR" | "UL" | "RD" | "DL"
+                                ),
+                            "seed {seed}: unframed floor at {x},{y} beside {touch}"
+                        );
+                        continue;
+                    };
+                    // Stripes face exactly the pools: sides for side and inner pieces, the diagonal for corners.
+                    match piece.strip_prefix("Inner ") {
+                        Some(sides) => {
+                            let mut want: Vec<char> = sides.chars().collect();
+                            let mut got: Vec<char> = touch.chars().collect();
+                            want.sort();
+                            got.sort();
+                            assert_eq!(want, got, "seed {seed}: {piece} at {x},{y}");
+                        }
+                        None if piece.len() == 1 => {
+                            assert_eq!(touch, piece, "seed {seed}: {piece} at {x},{y}")
+                        }
+                        None => {
+                            let dx = if piece.ends_with('R') { 1 } else { -1 };
+                            let dy = if piece.starts_with('U') { -1 } else { 1 };
+                            assert!(
+                                touch.is_empty() && open(x + dx, y + dy),
+                                "seed {seed}: {piece} at {x},{y}"
+                            );
+                        }
+                    }
+                    if let Some(i) = nodes.iter().position(|n| inside(n.rect, (x, y))) {
+                        framed[i] += 1;
+                    }
+                }
+            }
+            // Each gas spawner stands in a full frame of eight pieces.
+            for (x, y) in (0x993..=0x996).flat_map(|k| find(&map, k)) {
+                let pieces = (-1..=1)
+                    .flat_map(|a| (-1..=1).map(move |b| (x + a, y + b)))
+                    .filter(|&(a, b)| {
+                        cell(a, b).object.is_some_and(|k| {
+                            content.objects[&k].name.starts_with("MadLab Warning ")
+                        })
+                    })
+                    .count();
+                assert_eq!(pieces, 8, "seed {seed}: gas spawner at {x},{y}");
+            }
+            // Every room with an open pool beside free floor shows a border, the boss room's south pool included
+            // (2012-09-08 t=155-163); the others show none.
+            for (i, n) in nodes.iter().enumerate() {
+                let r = n.rect;
+                let free = |x: i32, y: i32| {
+                    cell(x, y)
+                        .object
+                        .is_none_or(|k| content.objects[&k].name.starts_with("MadLab Warning "))
+                        && content.grounds[&cell(x, y).ground] > 0.
+                        && !open(x, y)
+                };
+                let pooled = (r.y..r.y + r.h).any(|y| {
+                    (r.x..r.x + r.w).any(|x| {
+                        open(x, y)
+                            && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                                .iter()
+                                .any(|(a, b)| free(x + a, y + b))
+                    })
+                });
+                assert_eq!(framed[i] > 0, pooled, "seed {seed}: {}", n.name);
+            }
+        }
+    }
+
+    #[test]
+    fn lab_cluster_and_pair_cells_hold_framed_vats_in_catwalk_floor() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        for seed in 0..32 {
+            let (map, nodes, _) = build(&content, seed).unwrap();
+            let cell = |x: i32, y: i32| &map.cells[(y * map.width + x) as usize];
+            let pools: Vec<_> = find(&map, HEXXER)
+                .into_iter()
+                .chain(find(&map, DEHEXXER))
+                .collect();
+            for n in nodes
+                .iter()
+                .filter(|n| matches!(n.name, "cluster" | "pair"))
+            {
+                let r = n.rect;
+                let (mut open_vat, mut walkable) = (0, 0);
+                for y in r.y..r.y + r.h {
+                    for x in r.x..r.x + r.w {
+                        let c = cell(x, y);
+                        let floor = content.grounds[&c.ground] > 0.
+                            && c.object.is_none_or(|k| {
+                                !content.objects[&k].blocks || content.objects[&k].enemy
+                            });
+                        walkable += i32::from(floor);
+                        if open(&content, c) {
+                            // Open vats sit inside metal frames: never beside a wall or a catwalk.
+                            open_vat += 1;
+                            for (a, b) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                                assert!(
+                                    open(&content, cell(a, b)) || cell(a, b).ground == 0x31,
+                                    "seed {seed}: {} vat at {x},{y} not framed",
+                                    n.name
+                                );
+                            }
+                        } else if c
+                            .object
+                            .is_some_and(|k| content.objects[&k].protects_ground)
+                        {
+                            // Catwalk over the vat outside the frames stays dry: no pool actor reaches it.
+                            assert!(
+                                pools
+                                    .iter()
+                                    .all(|&(a, b)| (a - x).abs() > 1 || (b - y).abs() > 1),
+                                "seed {seed}: wet catwalk at {x},{y}"
+                            );
+                        }
+                    }
+                }
+                // Walkable catwalk and plates round framed vats, as on 2012-09-08 t=946-990: open vat is a quarter of
+                // the cluster (it was three quarters with the vat left bare outside the frames).
+                assert!(
+                    open_vat * 3 < walkable,
+                    "seed {seed}: {} has {open_vat} open vat tiles of {walkable}",
+                    n.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lab_catwalks_neither_slow_nor_hurt_nor_hex() {
+        // The 123.5.1 client moves a player at the ground's Speed whatever object stands on the tile (Player.as reads
+        // only the square's ground: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Rotmg123.5.1/src/com/company/assembleegameclient/objects/Player.as),
+        // so a catwalk lies on a ground of normal speed with no damage that no pool acts on: the vat look-alikes Lab
+        // Bad/Good Vat No Slow under catwalks over vats, Bright Grass under the acid-room lattice, grate or floor under
+        // the walkway cross's plates.
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        for seed in 0..32 {
+            let (map, ..) = build(&content, seed).unwrap();
+            let catwalks: Vec<_> = map
+                .cells
+                .iter()
+                .filter(|c| {
+                    c.object
+                        .is_some_and(|k| content.objects[&k].protects_ground)
+                })
+                .collect();
+            assert!(catwalks.len() > 100, "seed {seed}");
+            for c in catwalks {
+                let name = &content.ground_names[&c.ground];
+                assert!(
+                    content.grounds[&c.ground] == 1.
+                        && !content.hazards.contains_key(&c.ground)
+                        && !matches!(c.ground, BAD_VAT | GOOD_VAT | 0xa8),
+                    "seed {seed}: catwalk on {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lab_walkways_are_2012_catwalks_whose_slats_turn_with_the_room() {
+        // The L room's walkway (https://www.youtube.com/watch?v=s9XOYh8DJQ8 2012-10-09 t=21.5-23.5): plates along its
+        // edges and 3x3 blocks of slats, the slats running along the walkway; the walkway cross follows it.
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        let kind = |name: &str| {
+            content
+                .objects
+                .values()
+                .find(|o| o.name == name)
+                .unwrap()
+                .kind
+        };
+        let (plate, h, v) = (
+            kind("Partial Catwalk"),
+            kind("Partial Horizontal Catwalk"),
+            kind("Partial Vertical Catwalk"),
+        );
+        let mut turned = [false; 2];
+        for seed in 0..32 {
+            let (map, nodes, _) = build(&content, seed).unwrap();
+            for n in nodes
+                .iter()
+                .filter(|n| matches!(n.name, "l_room" | "walkway_cross" | "cluster" | "pair"))
+            {
+                turned[n.shape.turns % 2] = true;
+                for (y, row) in n.shape.rows.iter().enumerate() {
+                    for (x, c) in row.iter().enumerate() {
+                        let cell = &map.cells
+                            [((n.rect.y + y as i32) * map.width + n.rect.x + x as i32) as usize];
+                        let want = match c {
+                            'c' | 'n' | '=' | '_' | 'M' => plate,
+                            'v' => [v, h][n.shape.turns % 2],
+                            'q' | 'p' => [h, v][n.shape.turns % 2],
+                            _ => continue,
+                        };
+                        assert_eq!(
+                            cell.object,
+                            Some(want),
+                            "seed {seed}: {} {c} at {x},{y}",
+                            n.name
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(turned, [true, true]);
+        // The L room has no grate, no bare plates and a field all round its walkway; its DeHexxer pool at the bend is
+        // ringed by catwalk only, so no hazard border (t0f0_BWpBtw 2012-09-08 t=40.5-41).
+        let rows = &LIBRARY.templates["l_room"].rows;
+        assert!(rows.iter().all(|r| !r.contains([':', 'g', 'm'])));
+    }
+
+    #[test]
+    fn lab_table_rooms_hold_a_rare_chemistry_table_and_no_plain_tables() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        let mut per_room = vec![];
+        for seed in 0..32 {
+            let (map, nodes, _) = build(&content, seed).unwrap();
+            // The purple Lab Table Plain columns are gone; the wiki map's brown in-room tiles are equipment walls.
+            assert!(find(&map, 0x18ac).is_empty(), "seed {seed}");
+            let tables = find(&map, TABLE);
+            let rooms: Vec<_> = nodes.iter().filter(|n| n.name == "table_room").collect();
+            assert!(
+                tables
+                    .iter()
+                    .all(|&q| rooms.iter().any(|r| inside(r.rect, q))),
+                "seed {seed}: table outside a table room"
+            );
+            for room in rooms {
+                let mine: Vec<_> = tables.iter().filter(|&&q| inside(room.rect, q)).collect();
+                assert!(tuning::TABLES.contains(&mine.len()), "seed {seed}");
+                per_room.push(mine.len());
+                // Each stands on a table slot, one tile inside the room's wall.
+                for &&(x, y) in &mine {
+                    let r = room.rect;
+                    assert!(
+                        x == r.x + 1 || y == r.y + 1 || x == r.x + r.w - 2 || y == r.y + r.h - 2,
+                        "seed {seed}: table at {x},{y}"
+                    );
+                }
+            }
+        }
+        // Rare: some table rooms have none, none has more than two, about one per room on average.
+        let total: usize = per_room.iter().sum();
+        assert!(per_room.contains(&0) && per_room.iter().any(|&n| n > 0));
+        assert!(
+            total * 2 <= per_room.len() * 3,
+            "{total} tables in {} rooms",
+            per_room.len()
+        );
     }
 
     #[test]

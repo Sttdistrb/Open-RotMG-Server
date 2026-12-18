@@ -33,12 +33,8 @@
    ""
   ],
   "o": [
-   "Lab Floor",
-   "coil slot"
-  ],
-  "t": [
-   "Lab Floor",
-   "Lab Table Plain"
+   "Lab Floor Power",
+   "Tesla Coil"
   ],
   "w": [
    "Lab Floor NO WALK",
@@ -49,15 +45,15 @@
    "East Automated Defense Turret"
   ],
   "-": [
-   "Liquid Evil",
-   "Partial Horizontal Catwalk"
-  ],
-  "|": [
-   "Liquid Evil",
+   "Bright Grass",
    "Partial Vertical Catwalk"
   ],
+  "|": [
+   "Bright Grass",
+   "Partial Horizontal Catwalk"
+  ],
   "+": [
-   "Liquid Evil",
+   "Bright Grass",
    "Partial Catwalk"
   ],
   "@": [
@@ -81,19 +77,19 @@
    "Monster Cage"
   ],
   "1": [
-   "Lab Grate Floor",
+   "Lab Floor Power",
    "Red Gas Spawner UL"
   ],
   "2": [
-   "Lab Grate Floor",
+   "Lab Floor Power",
    "Red Gas Spawner UR"
   ],
   "3": [
-   "Lab Grate Floor",
+   "Lab Floor Power",
    "Red Gas Spawner LL"
   ],
   "4": [
-   "Lab Grate Floor",
+   "Lab Floor Power",
    "Red Gas Spawner LR"
   ],
   "X": [
@@ -105,8 +101,48 @@
    "Horrific Creation"
   ],
   "T": [
-   "Lab Floor",
+   "Lab Floor Power",
    "Tesla Coil"
+  ],
+  "q": [
+   "Lab Bad Vat No Slow",
+   "Partial Horizontal Catwalk"
+  ],
+  "p": [
+   "Lab Good Vat No Slow",
+   "Partial Horizontal Catwalk"
+  ],
+  "k": [
+   "Lab Floor",
+   "table slot"
+  ],
+  "G": [
+   "Lab Bad Vat Rug",
+   "vat field"
+  ],
+  "c": [
+   "Lab Bad Vat No Slow",
+   "Partial Catwalk"
+  ],
+  "n": [
+   "Lab Good Vat No Slow",
+   "Partial Catwalk"
+  ],
+  "v": [
+   "Lab Bad Vat No Slow",
+   "Partial Vertical Catwalk"
+  ],
+  "=": [
+   "Lab Grate Floor",
+   "Partial Catwalk"
+  ],
+  "_": [
+   "Lab Floor",
+   "Partial Catwalk"
+  ],
+  "M": [
+   "Metal Plates",
+   "Partial Catwalk"
   ]
  },
  "templates": {
@@ -125,33 +161,34 @@
     "        #bbbbbbbb#        ",
     "        #bbbbbbbb#        ",
     "###########.::.###########",
-    "#ggggggggg..::..ggggggggg#",
-    "#ggggggggg..::..ggggggggg#",
-    "#ggggggggg..::..ggggggggg#",
-    "#ggggggggg..::..ggggggggg#",
-    "#ggggggggg..::..ggggggggg#",
-    "#ggggggggg..::..ggggggggg#",
-    "#gggggg.:...::...:.gggggg#",
-    "#gggggg::...::...::gggggg#",
-    "#gggggg.....::.....gggggg#",
-    "#gggggg...::::::...gggggg#",
-    "#gggggg...::::::...gggggg#",
-    "#gggggg...::@:::...gggggg#",
-    "#gggggg...::::::...gggggg#",
-    "#gggggg...::P:::...gggggg#",
-    "#gggggg...::::::...gggggg#",
-    "#gggggg............gggggg#",
-    "#gggggg::........::gggggg#",
-    "#gggggg.:........:.gggggg#",
-    "#gggggggggggggggggggggggg#",
-    "#gggggggggggggggggggggggg#",
-    "#gggggggggggggggggggggggg#",
-    "#gggggggggggggggggggggggg#",
-    "#gggggggggggggggggggggggg#",
-    "#gggggggggggggggggggggggg#",
+    "#GGGGGGGGG..::..GGGGGGGGG#",
+    "#GGGGGGGGG..::..GGGGGGGGG#",
+    "#GGGGGGGGG..::..GGGGGGGGG#",
+    "#GGGGGGGGG..::..GGGGGGGGG#",
+    "#GGGGGGGGG..::..GGGGGGGGG#",
+    "#GGGGGGGGG..::..GGGGGGGGG#",
+    "#GGGGGG.:...::...:.GGGGGG#",
+    "#GGGGGG::...::...::GGGGGG#",
+    "#GGGGGG.....::.....GGGGGG#",
+    "#GGGGGG...::::::...GGGGGG#",
+    "#GGGGGG...::::::...GGGGGG#",
+    "#GGGGGG...::@:::...GGGGGG#",
+    "#GGGGGG...::::::...GGGGGG#",
+    "#GGGGGG...::P:::...GGGGGG#",
+    "#GGGGGG...::::::...GGGGGG#",
+    "#GGGGGG............GGGGGG#",
+    "#GGGGGG::........::GGGGGG#",
+    "#GGGGGG.:........:.GGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGGGGGG#",
     "##########################"
    ],
-   "fixed": true
+   "fixed": true,
+   "note": "wiki map; the Hexxer ring is a border-less field (G)"
   },
   "boss": {
    "ports": [
@@ -183,7 +220,7 @@
     "          #....#        ",
     "          #....#        ",
     "###########XXXX#########",
-    "#:.T...T........T...T.:#",
+    "#:..T...T........T...T:#",
     "#......................#",
     "#......................#",
     "#......................#",
@@ -212,7 +249,8 @@
     "        #......#        ",
     "        ########        "
    ],
-   "fixed": true
+   "fixed": true,
+   "note": "wiki map; Tesla Coils under the north wall at 4, 8, 17, 21: two each side of the neck, mirrored (t0f0_BWpBtw t=940, t=994); none in the south pool section (t=150-157, t=990-992)"
   },
   "acid": {
    "ports": [
@@ -271,29 +309,29 @@
    ],
    "rows": [
     "######################",
-    "#gggggggggggggggggggg#",
-    "#gggggggggggggggggggg#",
-    "#gggggggggggggggggggg#",
-    "#ggg:mmm:::::::::::::#",
-    "#ggg:bbb:::::::::::::#",
-    "#ggg:bbb:::::::::::::#",
-    "#ggg:bbb:::::::::::::#",
-    "#ggg::::ggggggggggggg#",
-    "#ggg::::ggggggggggggg#",
-    "#ggg::::ggggggggggggg#",
-    "#ggg::::ggggggggggggg#",
-    "#ggg::::gggg##########",
-    "#ggg::::gggg#         ",
-    "#ggg::::gggg#         ",
-    "#ggg::::gggg#         ",
-    "#ggg::::gggg#         ",
-    "#ggg::::gggg#         ",
-    "#ggg::::gggg#         ",
-    "#ggg::::gggg#         ",
-    "#ggg::::gggg#         ",
+    "#GGGGGGGGGGGGGGGGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGG#",
+    "#GGGGGGGGGGGGGGGGGGGG#",
+    "#GGGcMMMccccccccccccc#",
+    "#GGGcbbbcqqqcqqqcqqqc#",
+    "#GGGcbbbcqqqcqqqcqqqc#",
+    "#GGGcbbbcqqqcqqqcqqqc#",
+    "#GGGccccccccccccccccc#",
+    "#GGGcvvvcGGGGGGGGGGGG#",
+    "#GGGcvvvcGGGGGGGGGGGG#",
+    "#GGGcvvvcGGGGGGGGGGGG#",
+    "#GGGcccccGGG##########",
+    "#GGGcvvvcGGG#         ",
+    "#GGGcvvvcGGG#         ",
+    "#GGGcvvvcGGG#         ",
+    "#GGGcccccGGG#         ",
+    "#GGGcvvvcGGG#         ",
+    "#GGGcvvvcGGG#         ",
+    "#GGGcvvvcGGG#         ",
+    "#GGGcccccGGG#         ",
     "#############         "
    ],
-   "note": "wiki map; ports as used there (S in, E out), also S/E on the 2012-10-09 minimap; a 4-wide grate walkway joins the doors, as 2012 players remember it (the wiki minimap draws the room all green, so the original walkway may have been catwalk objects, which minimaps do not draw)"
+   "note": "wiki map; ports as used there (S in, E out), also S/E on the 2012-10-09 minimap; the walkway is the 2012 catwalk (s9X t=21.5-23.5, t0f0 v13-15/v40-41): plate edges and 3x3 slat blocks between plate rows/columns over the vat, slats along the run; the field has no hazard border; the DeHexxer pool at the bend is open vat ringed by catwalk plates, no hazard border (t0f0_BWpBtw 2012-09-08 t=40.5-41); the wiki grey above it is Metal Plates under plates (M)"
   },
   "vat_hall": {
    "ports": [
@@ -308,7 +346,7 @@
    ],
    "rows": [
     "#######EEEEEEE######",
-    "#oto.:...:..:..:o..#",
+    "#oEo.:...:..:..:o..#",
     "#.....bbbbbbbbb....#",
     "#.:...bbbbbbbbb....#",
     "#.....bbbbbbbbb....#",
@@ -318,7 +356,7 @@
     "#.....ggggggggg....#",
     "#.....ggggggggg....#",
     "#.....ggggggggg....#",
-    "#oto.:...:..:..:o.o#",
+    "#oEo.:...:..:..:o.o#",
     "####################"
    ],
    "note": "wiki map, three copies; doors W and E as used there"
@@ -336,20 +374,20 @@
    ],
    "rows": [
     "############ ############",
-    "#oggggggggg# #mmmmmbbbbo#",
-    "#ggmmmmmggg# #mbbbmbbbbb#",
-    "#ggmgggmggg# #mbbbmbobbb#",
-    "#ggmgggmggg###mbbbmbbbbb#",
-    "#ggmgggmgggbbbmmmmmbbbob#",
-    "#ggmgggmgggbbbbbbbbmmmmm#",
-    "#ggmgggmgggbbbbbbbbmbbbm#",
-    "#ggmgggmggg###obbbbmbbbm#",
-    "#ggmmmmmggg# #bbbbbmbbbm#",
-    "#oggggggggo# #obbbbmmmmm#",
+    "#oqqqqqqqqq# #mmmmmppppo#",
+    "#qqmmmmmqqq# #mbbbmppppp#",
+    "#qqmgggmqqq# #mbbbmpoppp#",
+    "#qqmgggmqqq###mbbbmppppp#",
+    "#qqmgggmqqqnnnmmmmmpppop#",
+    "#qqmgggmqqqnnnpppppmmmmm#",
+    "#qqmgggmqqqnnnpppppmbbbm#",
+    "#qqmgggmqqq###oppppmbbbm#",
+    "#qqmmmmmqqq# #pppppmbbbm#",
+    "#oqqqqqqqqo# #oppppmmmmm#",
     "############ ############"
    ],
    "rooms": 2,
-   "note": "wiki map; two cells joined by a 3-wide DeHexxer pool"
+   "note": "wiki map; two cells joined by a 3-wide DeHexxer pool; catwalk (q, p) over the vat outside the metal frames, as in the cluster; links between cells are plates (n), as on t0f0_BWpBtw (2012-09-08) t=69-79"
   },
   "table_room": {
    "ports": [
@@ -364,7 +402,7 @@
    ],
    "rows": [
     "##########EEE#",
-    "#............#",
+    "#........kkk.#",
     "#o...........#",
     "#...........o#",
     "#:o..:..:...:#",
@@ -375,10 +413,10 @@
     "#............#",
     "#............#",
     "#o...........#",
-    "#.....o......#",
+    "#.kkk.o......#",
     "##############"
    ],
-   "note": "wiki map; doors N and S as used there"
+   "note": "wiki map; doors N and S as used there; six table slots along the north and south walls, of which 0-2 hold a Lab Table, as 2012 players remember it (estimate)"
   },
   "cluster": {
    "ports": [
@@ -401,33 +439,33 @@
    ],
    "rows": [
     "############ ############",
-    "#obbbbbbbbb# #gggggggggo#",
-    "#bmmmmmmmmb# #gmmmmmgggg#",
-    "#bmbbbbbbmb# #gmgggmgggg#",
-    "#bmbbbbbbmb###gmgggmgggg#",
-    "#bmbbbbbbmbbbbgmgggmmmmg#",
-    "#bmbbbbbbmbbbbgmggggggmg#",
-    "#bmbbbbbbmbbbbgmggggggmg#",
-    "#bmbbbbbbmb###gmggggggmg#",
-    "#bmmmmmmmmb# #gmmmmmmmmg#",
-    "#bbbbbbbbbb# #gggggggggg#",
-    "#####bbb#### #####bbb####",
-    "    #bbb#        #bbb#   ",
-    "#####bbb#### #####bbb####",
-    "#gggggggggo# #mmmmmbbbbb#",
-    "#gmmmmmmmmg# #mbbbmbbbbb#",
-    "#gmggggggmg# #mbbbmbbbbb#",
-    "#gmggggggmg###mbbbmbbbbb#",
-    "#gmggggggmgbbbmmmmmbbbbb#",
-    "#gmgggmmmmgbbbbbbbbmmmmm#",
-    "#gmgggmggggbbbbbbbbmbbbm#",
-    "#gmgggmgggg###bbbbbmbbbm#",
-    "#gmmmmmgggg# #bbbbbmbbbm#",
-    "#oggggggggg# #obbbbmmmmm#",
+    "#oppppppppp# #qqqqqqqqqo#",
+    "#pmmmmmmmmp# #qmmmmmqqqq#",
+    "#pmbbbbbbmp# #qmgggmqqqq#",
+    "#pmbbbbbbmp###qmgggmqqqq#",
+    "#pmbbbbbbmpnnnqmgggmmmmq#",
+    "#pmbbbbbbmpnnnqmggggggmq#",
+    "#pmbbbbbbmpnnnqmggggggmq#",
+    "#pmbbbbbbmp###qmggggggmq#",
+    "#pmmmmmmmmp# #qmmmmmmmmq#",
+    "#pppppppppp# #qqqqqqqqqq#",
+    "#####nnn#### #####nnn####",
+    "    #nnn#        #nnn#   ",
+    "#####nnn#### #####nnn####",
+    "#qqqqqqqqqo# #mmmmmppppp#",
+    "#qmmmmmmmmq# #mbbbmppppp#",
+    "#qmggggggmq# #mbbbmppppp#",
+    "#qmggggggmq###mbbbmppppp#",
+    "#qmggggggmqnnnmmmmmppppp#",
+    "#qmgggmmmmqnnnpppppmmmmm#",
+    "#qmgggmqqqqnnnpppppmbbbm#",
+    "#qmgggmqqqq###pppppmbbbm#",
+    "#qmmmmmqqqq# #pppppmbbbm#",
+    "#oqqqqqqqqq# #oppppmmmmm#",
     "############ ############"
    ],
    "rooms": 4,
-   "note": "wiki map and 2012-10-09 minimap: 2x2 cells joined by 3-wide pools; N and S doors as used on the wiki map, W and E estimated"
+   "note": "wiki map and 2012-10-09 minimap: 2x2 cells joined by 3-wide pools; N and S doors as used on the wiki map, W and E estimated; catwalk (q, p) over the vat outside the metal frames, as on t0f0_BWpBtw (2012-09-08) t=946-990; links between cells are plates (n), as on t0f0_BWpBtw (2012-09-08) t=69-79"
   },
   "big_room": {
    "ports": [
@@ -450,9 +488,9 @@
    ],
    "rows": [
     "################EEEE#",
-    "#:...:..........t...#",
-    "#.ggg...........t...#",
-    "#.ggg...........t...#",
+    "#:...:..........E...#",
+    "#.ggg...........E...#",
+    "#.ggg...........E...#",
     "#.ggg..............:#",
     "#.ggg...............#",
     "#.ggg...............#",
@@ -497,7 +535,7 @@
     "#.........:...:..........#",
     "#..........ggg...........#",
     "#...:..o...ggg...o...:...#",
-    "#..........ggg........ttt#",
+    "#..........ggg........EEE#",
     "#.........:...:..........#",
     "#........................#",
     "#........................#",
@@ -533,27 +571,27 @@
    "rows": [
     "        ##EEE###########        ",
     "        #............o.#        ",
-    "        E.:...:..:...:.#        ",
-    "        E.:ggg:..:ggg:.#        ",
-    "        #.:ggg:..:ggg:.#        ",
-    "#########.:ggg:..:ggg:.#########",
-    "#bbb.o....:...:..:...:...oo.bbb#",
-    "#bbb......:...:..:...:......bbb#",
-    "#bbbbbb...:...:..:...:...bbbbbb#",
-    "#bbbbbb...:ggg:..:ggg:...bbbbbb#",
-    "#bbbbbb...:ggg:..:ggg:...bbbbbb#",
-    "#bbbbbb...:ggg:..:ggg:...bbbbbb#",
-    "#bbbbbb...:...:..:...:...bbbbbb#",
-    "#bbb......:...:..:...:......bbb#",
-    "#bbb..o...:...:..:...:...o..bbb#",
-    "#########.:ggg:..:ggg:.#########",
-    "        #.:ggg:..:ggg:.#        ",
-    "        #.:ggg:..:ggg:.#        ",
-    "        #.:...:..:...:.#        ",
+    "        E.=___=..=___=.#        ",
+    "        E.=vvv=..=vvv=.#        ",
+    "        #.=vvv=..=vvv=.#        ",
+    "#########.=vvv=..=vvv=.#########",
+    "#bbb.o....=___=..=___=...oo.bbb#",
+    "#bbb......=___=..=___=......bbb#",
+    "#bbbbbb...=___=..=___=...bbbbbb#",
+    "#bbbbbb...=vvv=..=vvv=...bbbbbb#",
+    "#bbbbbb...=vvv=..=vvv=...bbbbbb#",
+    "#bbbbbb...=vvv=..=vvv=...bbbbbb#",
+    "#bbbbbb...=___=..=___=...bbbbbb#",
+    "#bbb......=___=..=___=......bbb#",
+    "#bbb..o...=___=..=___=...o..bbb#",
+    "#########.=vvv=..=vvv=.#########",
+    "        #.=vvv=..=vvv=.#        ",
+    "        #.=vvv=..=vvv=.#        ",
+    "        #.=___=..=___=.#        ",
     "        #..............#        ",
     "        ##EEE###########        "
    ],
-   "note": "wiki map (wing block re-centred over a 1-tile stitch seam); N and S doors as used there"
+   "note": "wiki map (wing block re-centred over a 1-tile stitch seam); N and S doors as used there; its walkways are catwalks like the 2012 L room (plates over the grate columns and floor rows, slats over the 3x3 vat blocks); no frame of this room was found"
   },
   "maze": {
    "ports": [
@@ -582,7 +620,7 @@
     "######EEE##########........#",
     "#..........................#",
     "#..:................:...:..#",
-    "Ettt.................bbb...#",
+    "EEEE.................bbb...#",
     "E....................bbb...#",
     "#.....:..............bbb...#",
     "#...................:...:..#",

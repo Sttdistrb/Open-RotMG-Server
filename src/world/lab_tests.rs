@@ -357,23 +357,22 @@ fn lab_pools_leave_the_l_room_walkway_dry() {
     character.account = 7;
     let id = w.enter(character, None).unwrap();
     let ground = |w: &World, x: i32, y: i32| w.map.cells[(y * w.map.width + x) as usize].ground;
-    // A grate tile right beside a Hexxer's 3x3, and a vat tile inside one.
-    let pools: Vec<_> = w
-        .actors()
-        .filter(|e| e.kind == lab::HEXXER)
-        .map(|e| (e.pos.x as i32, e.pos.y as i32))
-        .collect();
-    let beside = |w: &World, wet: bool| {
-        pools.iter().find_map(|&(x, y)| {
-            (-1..=1)
-                .flat_map(|a| (-1..=1).map(move |b| (x + a, y + b)))
-                .find(|&(x, y)| {
-                    (ground(w, x, y) == lab::BAD_VAT) == wet && (wet || ground(w, x, y) != 0xff)
-                })
+    // A grate walkway tile beside a green vat, and a Hexxer on that vat tile, so the walkway lies in its 3x3.
+    let (dry, wet) = (0..w.map.height)
+        .flat_map(|y| (0..w.map.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| ground(&w, x, y) == 0xd2)
+        .find_map(|(x, y)| {
+            [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+                .into_iter()
+                .find(|&(a, b)| ground(&w, a, b) == lab::BAD_VAT)
+                .map(|vat| ((x, y), vat))
         })
+        .expect("a grate walkway beside a Hexxer vat");
+    let hexxer = Pos {
+        x: wet.0 as f32 + 0.5,
+        y: wet.1 as f32 + 0.5,
     };
-    let dry = beside(&w, false).expect("a dry tile inside some Hexxer's reach");
-    let wet = beside(&w, true).unwrap();
+    w.spawn_entity(lab::HEXXER, hexxer, vec![]).unwrap();
     for ((x, y), hexed) in [(dry, false), (wet, true)] {
         let player = w.players.get_mut(&id).unwrap();
         player.lab_conditions = 0;
@@ -927,4 +926,134 @@ async fn lab_minions_leave_public_potions_and_owner_only_equipment() {
     // Dr Terrible's cage minions leave Magic potions only.
     assert_eq!(cage_public, BTreeSet::from([0xa23]));
     assert!(!owned.is_empty());
+}
+
+#[test]
+fn acid_room_turrets_fire_on_their_own_beats_not_in_waves() {
+    let (mut w, _) = arena();
+    w.encounter = true;
+    let turrets: BTreeMap<_, _> = w
+        .actors()
+        .filter(|e| matches!(e.kind, 0x990 | 0x991))
+        .map(|e| (e.id, (e.kind, e.home)))
+        .collect();
+    assert_eq!(turrets.len(), 54);
+    let xs: Vec<_> = turrets.values().map(|(_, p)| p.x).collect();
+    let ys: Vec<_> = turrets.values().map(|(_, p)| p.y).collect();
+    let mid = |v: &[f32]| {
+        (v.iter().copied().fold(f32::MAX, f32::min) + v.iter().copied().fold(f32::MIN, f32::max))
+            / 2.
+    };
+    let (fixture, id) = super::movement_tests::fixture(0x18, false);
+    let player = w
+        .enter(fixture.players[&id].character.clone(), None)
+        .unwrap();
+    let p = w.players.get_mut(&player).unwrap();
+    p.pos = Pos {
+        x: mid(&xs).floor() + 0.5,
+        y: mid(&ys).floor() + 0.5,
+    };
+    p.statuses.insert(condition::INVINCIBLE, (0, u64::MAX));
+    // Ten seconds in the middle of the acid room: per turret one Green Star every 3 s on its own beat.
+    let mut shots: BTreeMap<i32, Vec<u64>> = BTreeMap::new();
+    for _ in 0..200 {
+        w.step();
+        let now = w.now;
+        let fired: Vec<_> = w
+            .bullets
+            .iter()
+            .filter(|b| b.born == now && turrets.contains_key(&b.owner))
+            .map(|b| b.owner)
+            .collect();
+        // Never a wave: at most one turret of each wall in any tick.
+        assert!(fired.len() <= 2, "{} turrets fired at {now}", fired.len());
+        for id in fired {
+            shots.entry(id).or_default().push(now);
+        }
+    }
+    assert!(shots.len() >= 20, "only {} turrets reached", shots.len());
+    for times in shots.values() {
+        assert!(times.windows(2).all(|t| t[1] - t[0] == 3000), "{times:?}");
+    }
+    // Wall neighbours stand at least a third of a second apart in the beat.
+    for (id, times) in &shots {
+        let (kind, home) = turrets[id];
+        for (other, theirs) in &shots {
+            let (k, h) = turrets[other];
+            if k == kind && (h.y - home.y - 1.).abs() < 0.1 {
+                let gap = (times[0] % 3000).abs_diff(theirs[0] % 3000);
+                assert!(
+                    gap.min(3000 - gap) >= 300,
+                    "{kind:#x} rows {} and {}",
+                    home.y,
+                    h.y
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn creation_room_stays_dark_and_refuses_blinks_until_its_walls_fall() {
+    use super::sight::tests::{blink, refused};
+    const CLOAK: u16 = 0xa5a;
+    let (mut w, creation) = arena();
+    w.name = lab::NAME.into();
+    let walls: Vec<_> = w
+        .entities
+        .values()
+        .filter(|e| e.kind == lab::EMERGENCY)
+        .map(|e| e.pos)
+        .collect();
+    assert_eq!(walls.len(), 4);
+    assert!(w.content.objects[&lab::EMERGENCY].blocks_sight);
+    let x = walls.iter().map(|p| p.x).sum::<f32>() / 4.;
+    // A Rogue in Dr Terrible's room just south of the sealed neck; a free tile beside the Horrific Creation.
+    let outside = Pos {
+        x: x.floor() + 0.5,
+        y: walls[0].y + 1.,
+    };
+    let h = w.entities[&creation].pos;
+    let inside = Pos {
+        x: h.x,
+        y: h.y + 2.,
+    };
+    assert!(w.walkable(outside) && w.walkable(inside) && outside.distance(inside) < 20.);
+    let (fixture, id) = super::movement_tests::fixture(0x18, false);
+    let player = w
+        .enter(fixture.players[&id].character.clone(), None)
+        .unwrap();
+    w.players.get_mut(&player).unwrap().pos = outside;
+    let tile = (inside.x as i16, inside.y as i16);
+    w.updates(player, true).unwrap();
+    let p = &w.players[&player];
+    assert!(!p.tiles.contains(&tile), "the sealed room leaked terrain");
+    assert!(
+        !p.known.contains(&creation),
+        "the sealed room leaked the Creation"
+    );
+    // Dr Terrible's room itself is in plain sight, to its far corners.
+    let dr = w.actors().find(|e| e.kind == lab::BOSS).unwrap().home;
+    let corner = (dr.x as i16 - 10, dr.y as i16);
+    assert!(p.tiles.contains(&(dr.x as i16, dr.y as i16)) && p.tiles.contains(&corner));
+    refused(&mut w, player, CLOAK, inside);
+    // Dr Terrible dead and every coil gone: the walls drop and the room appears without the player moving.
+    let coils: Vec<_> = w
+        .actors()
+        .filter(|e| e.kind == lab::TESLA)
+        .map(|e| e.id)
+        .collect();
+    for coil in coils {
+        w.remove_entity(coil);
+    }
+    w.cleared = true;
+    w.lab_mechanics(creation, None, 0).unwrap();
+    assert!(!w.entities.values().any(|e| e.kind == lab::EMERGENCY));
+    assert_eq!(w.players[&player].tile_scan, None);
+    w.updates(player, false).unwrap();
+    let p = &w.players[&player];
+    assert!(p.tiles.contains(&tile) && p.known.contains(&creation));
+    blink(&mut w, player, CLOAK, inside).unwrap();
+    let p = &w.players[&player];
+    assert_eq!((p.pos.x, p.pos.y), (inside.x, inside.y));
 }
