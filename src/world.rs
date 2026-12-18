@@ -825,7 +825,9 @@ pub struct World {
     named_births: Vec<named_births::Birth>,
     lab_tosses: Vec<lab::Toss>,
     manor_births: Vec<manor::Toss>,
-    lava_patches: BTreeMap<usize, (u64, u8)>,
+    lava_patches: BTreeMap<usize, u8>,
+    ground_steps: Vec<(u64, usize, u8)>,
+    lava_bombs: Vec<abyss::LavaBomb>,
     locker: Option<davy::Locker>,
     ability_state: abilities::State,
     companions: companions::State,
@@ -3150,6 +3152,8 @@ impl World {
             lab_tosses: Vec::new(),
             manor_births: Vec::new(),
             lava_patches: BTreeMap::new(),
+            ground_steps: Vec::new(),
+            lava_bombs: Vec::new(),
             locker: None,
             ability_state: abilities::State::default(),
             companions: companions::State::default(),
@@ -6472,8 +6476,12 @@ impl World {
                         "Manor completion requires one authored arena marker"
                     );
                     sites[0]
-                } else if defeated.kind == crate::dungeon::spider::BOSS {
+                } else if matches!(
+                    defeated.kind,
+                    crate::dungeon::spider::BOSS | crate::dungeon::abyss::MALPHAS
+                ) {
                     // The Realm Portal appears at the arena centre (Build 122.3, 2012-03-31; 2 videos), not where she wandered to.
+                    // Malphas's is the death form of the Archdemon Summoner at his spawn (Release 7.0 server data (early 2013)).
                     defeated.home
                 } else {
                     defeated.pos

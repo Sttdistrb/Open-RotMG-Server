@@ -688,6 +688,9 @@ impl World {
         if defeated.kind == crate::dungeon::abyss::IDOL {
             self.idol_entrance(defeated.home, true)?;
         }
+        if defeated.kind == crate::dungeon::abyss::MALPHAS {
+            self.malphas_safe_ground(defeated.pos);
+        }
         if defeated.kind == 0xd54 {
             let children: Vec<_> = self
                 .actors()

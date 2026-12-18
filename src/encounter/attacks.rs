@@ -166,10 +166,11 @@ pub(crate) fn abyss_schedule(kind: u16, elapsed: u64) -> Schedule {
     let mut state = 0;
     let mut age = elapsed;
     let attacks = match kind {
-        0x66d => vec![fan(0, 5, 9., 1000, 20.)],
-        0x66e => vec![fan(0, 3, 7.2, 1000, 15.)],
-        0x66f | 0x670 => vec![fan(0, 3, 9., 1000, 15.)],
-        0x671 | 0x672 => vec![fan(0, 3, 6., 500, 4.8)],
+        // Every minion fires once a second within 10 tiles and leads half its volleys: "Cooldown: 1s", "Max Range Fired: 10"
+        // and "Aim: 0.5" on each 2012 Wild Shadow wiki page (https://web.archive.org/web/20120519205859/http://forums.wildshadow.com/wiki/realm-mad-god/brute-abyss);
+        // Release 7.0 server data (early 2013) agrees, with Shoot's default 9 degree spread.
+        0x66d => vec![fan(0, 5, 9., 1000, 10.).chance(0.5)],
+        0x66e..=0x672 => vec![fan(0, 3, 9., 1000, 10.).chance(0.5)],
         0x908 => vec![fan(0, 3, 5., 1200, 5.).chance(0.45)],
         0x909 => vec![fan(0, 8, 45., 1, 0.).fixed(0.).delay(600).once()],
         0x90b => vec![
@@ -217,11 +218,14 @@ pub(crate) fn abyss_schedule(kind: u16, elapsed: u64) -> Schedule {
                     .enabled(large && age >= 3200 && rotation == 1),
             ]
         }
+        // From waking (Release 7.0 server data (early 2013)): a fixed six-wave ring, the paralysing diagonals and two aimed
+        // triples, first at 0.4/0.8/1.2/1.6 s. 2012 shows the ring every 0.4 s and the diagonal X (MhDQetb--HY, 2012-06-21,
+        // t=14.3-15.5; vyxqdp6TCnc, 2012-06-13, t=17.4).
         IDOL => vec![
-            fan(0, 6, 60., 400, 0.).fixed(age as f32 / 1500.),
-            fan(2, 4, 90., 1200, 0.).fixed(0.),
-            fan(3, 3, 10., 1400, 20.),
-            fan(3, 3, 10., 1400, 20.).delay(400),
+            fan(0, 6, 60., 400, 0.).fixed(0.).offset(30.).delay(400),
+            fan(2, 4, 90., 1200, 0.).fixed(0.).delay(800),
+            fan(3, 3, 20., 1400, 10.).chance(0.8).delay(1200),
+            fan(3, 3, 20., 1400, 10.).chance(0.6).delay(1600),
         ],
         _ => unreachable!("unregistered Abyss schedule {kind:#x}"),
     };

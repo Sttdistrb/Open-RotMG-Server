@@ -12,6 +12,14 @@ pub const ROSTER: &[u16] = &[
 pub const LAVA: u8 = 0x70;
 pub const FLOOR: u8 = 0x3c;
 pub const BRIDGE: u16 = 0x153;
+/// Red Quad Lava: the orange-blob tile shown for a second before lava arrives (vyxqdp6TCnc, 2012-06-13, t=16.4-17.4).
+pub const WARNING: u8 = 0x21;
+/// Dirt Cover lies under every bridge: the 123.5.1 client walks at the ground's Speed whatever stands on the tile (Player.as reads
+/// only the square's ground: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Rotmg123.5.1/src/com/company/assembleegameclient/objects/Player.as),
+/// and Lava's is .666, so walkways keep an orange ground of normal speed.
+pub const WALKWAY: u8 = 0xf9;
+const DEMONS: [u16; 4] = [0x66d, 0x66e, 0x66f, 0x670];
+const BRUTES: [u16; 2] = [0x671, 0x672];
 
 #[derive(Clone, Copy)]
 struct Room {
@@ -149,6 +157,15 @@ impl LavaField {
             FLOOR
         }
     }
+}
+// Checkerboard comes in patches, not a disc: a 4x4 centre, 3-wide corner brackets between the bridge rings and two blocks in
+// each arm (chamber render linked from the Wild Shadow wiki: https://web.archive.org/web/20130930210622/http://i48.tinypic.com/2dkmmht.png;
+// checker blocks among the floor in loE5O2fvjpU, 2012-02-16).
+fn checker(dx: f32, dy: f32) -> bool {
+    let (near, far) = (dx.min(dy), dx.max(dy));
+    far < 2.
+        || (8.5..=10.5).contains(&far) && near > 2.
+        || (15.5..=19.5).contains(&far) && (2.5..=7.5).contains(&near)
 }
 fn path(map: &mut Map, mut a: (i32, i32), b: (i32, i32), protected: &mut BTreeSet<usize>) {
     loop {
@@ -438,7 +455,7 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
                         continue;
                     }
                     if c.ground != LAVA {
-                        c.ground = if radius < 12. { 0x69 } else { 0x36 };
+                        c.ground = if checker(dx, dy) { 0x69 } else { 0x36 };
                     }
                     // Period footage and Build 122 establish the two squared bridge rings, not the seed distribution.
                     if (4.5..=5.5).contains(&radius) || (12.5..=13.5).contains(&radius) {
@@ -516,6 +533,29 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
             map.cells[i].region = 1;
             map.spawns.push((px as f32 + 0.5, py as f32 + 0.5));
             path(&mut map, (px, py), (cx, cy), &mut protected);
+        } else if room.tag >= 16 {
+            // Treasure rooms are branch ends, which hold an Abyss Demon or Brute pack like the other rooms (Release 7.0 server
+            // data (early 2013), dungeons.xml); 2012 runs met imps and demons beside the Idol (vyxqdp6TCnc, 2012-06-13, t=6-17).
+            let kinds: &[u16] = if rng.gen_bool(0.6) { &DEMONS } else { &BRUTES };
+            let mut left = rng.gen_range(3..=6);
+            for _ in 0..256 {
+                if left == 0 {
+                    break;
+                }
+                let i = index(
+                    &map,
+                    rng.gen_range(room.x..room.x + room.w),
+                    rng.gen_range(room.y..room.y + 14),
+                );
+                if map.cells[i].region == room.tag
+                    && map.cells[i].ground != FLOOR
+                    && map.cells[i].object.is_none()
+                {
+                    map.cells[i].object = kinds.choose(&mut rng).copied();
+                    left -= 1;
+                }
+            }
+            ensure!(left == 0, "Abyss seed {seed}: treasure pack has no room");
         } else if room.depth > 0 && room.tag == 0 {
             for _ in 0..rng.gen_range(4..=7) {
                 let x = rng.gen_range(room.x..room.x + room.w);
@@ -549,6 +589,11 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
         map.cells[i].object = Some(0x651);
     }
     place_scenery(&mut map, &rooms, &protected, seed)?;
+    for c in &mut map.cells {
+        if c.object == Some(BRIDGE) && c.ground == LAVA {
+            c.ground = WALKWAY;
+        }
+    }
     let mut walls = vec![];
     for y in 1..height - 1 {
         for x in 1..width - 1 {
@@ -598,7 +643,7 @@ pub fn initial_condition(kind: u16) -> i32 {
 pub fn profile(kind: u16) -> crate::encounter::Profile {
     use crate::encounter::{Anchor, Motion::*, Profile};
     let (motion, speed, interval, range) = match kind {
-        0x66d => (Wander, 12., 1000, 20.),
+        0x66d => (Wander, 12., 1000, 10.),
         0x66e..=0x670 => (
             Chase {
                 sight: 11.,
@@ -606,7 +651,7 @@ pub fn profile(kind: u16) -> crate::encounter::Profile {
             },
             16.,
             1000,
-            15.,
+            10.,
         ),
         0x671 | 0x672 => (
             Chase {
@@ -614,8 +659,8 @@ pub fn profile(kind: u16) -> crate::encounter::Profile {
                 stop: 1.,
             },
             16.,
-            500,
-            4.8,
+            1000,
+            10.,
         ),
         0x908 => (
             Orbit {

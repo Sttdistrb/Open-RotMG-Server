@@ -1,8 +1,39 @@
 use super::*;
 use crate::{
     condition,
-    dungeon::abyss::{self, FLOOR, IDOL, LAVA, MALPHAS},
+    dungeon::abyss::{self, FLOOR, IDOL, LAVA, MALPHAS, WARNING},
 };
+
+// The treasure room's lava bombs (Release 7.0 server data (early 2013), AbyssTreasureLavaBomb): a dot, then lava growing
+// 0.6/0.6/0.6/0.8/1 s apart, full for 4 s, and shrinking 1/0.8/0.6/0.6 s apart back to the dot. Radii are estimates from the
+// 2012 splats: a dot, a plus, then blobs about 5-6 tiles across (MhDQetb--HY, 2012-06-21, t=17.6-19.4).
+const BOMB_RISE: [u64; 6] = [0, 600, 1200, 1800, 2600, 3600];
+const BOMB_FALL: [u64; 5] = [7600, 8600, 9400, 10000, 10600];
+const BOMB_RADII: [f32; 6] = [0., 1., 1.5, 2., 2.5, 3.];
+
+#[derive(Clone, Debug)]
+pub(super) struct LavaBomb {
+    pub(super) cell: usize,
+    region: u8,
+    start: Option<u64>,
+    pending: Option<u64>,
+}
+
+fn bomb_stage(age: u64) -> usize {
+    match BOMB_FALL.iter().rposition(|&t| t <= age) {
+        Some(fallen) => 4 - fallen,
+        None => BOMB_RISE.iter().rposition(|&t| t <= age).unwrap(),
+    }
+}
+
+// A trigger is ignored while rising, refills a full bomb and sends a falling one back up a stage.
+fn retriggered(age: u64) -> u64 {
+    match age {
+        ..3600 => age,
+        ..7600 => 3600,
+        _ => BOMB_RISE[bomb_stage(age) + 1],
+    }
+}
 
 pub(super) fn reward_groups(
     content: &Content,
@@ -129,51 +160,161 @@ impl World {
             .context("Idol home outside map")?
             .region;
         ensure!(region >= 16, "Idol has no generated treasure-room region");
-        if !restore {
-            let entrance: Vec<_> = self
-                .map
+        // The exit guard lays a one-second warning and then lava, or, 0.4 s after the Idol dies, the warning and then floor
+        // (Release 7.0 server data (early 2013), AbyssExitGuarder); 2012 shows the warning for 1.0 s (vyxqdp6TCnc, 2012-06-13, t=16.4-17.4).
+        let entrance: Vec<_> = if restore {
+            self.lava_patches
+                .iter()
+                .filter(|(i, g)| self.map.cells[**i].region == region && **g == FLOOR)
+                .map(|(i, _)| *i)
+                .collect()
+        } else {
+            self.map
                 .cells
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| c.region == region && c.ground == FLOOR)
                 .map(|(i, _)| i)
-                .collect();
-            ensure!(
-                !entrance.is_empty(),
-                "Idol treasure room has no dry entrance"
-            );
-            for i in entrance {
-                self.lava_patches.insert(i, (u64::MAX, FLOOR));
-                self.change_ground(i, LAVA);
+                .collect()
+        };
+        ensure!(!entrance.is_empty(), "Idol treasure room entrance missing");
+        let (start, end) = if restore { (400, FLOOR) } else { (0, LAVA) };
+        for i in entrance {
+            if restore {
+                self.lava_patches.remove(&i);
+            } else {
+                self.lava_patches.insert(i, FLOOR);
             }
+            self.ground_steps.push((self.now + start, i, WARNING));
+            self.ground_steps.push((self.now + start + 1000, i, end));
         }
-        if restore {
-            let patches: Vec<_> = self
-                .lava_patches
-                .iter()
-                .filter(|(i, _)| self.map.cells[**i].region == region)
-                .map(|(i, (_, g))| (*i, *g))
-                .collect();
-            for &(i, _) in &patches {
-                self.lava_patches.get_mut(&i).unwrap().0 = self.now;
-            }
-            self.change_grounds(&patches);
-        }
-        tracing::info!(region, restore, "Abyss Idol treasure entrance changed");
+        tracing::info!(region, restore, "Abyss Idol treasure entrance changing");
         Ok(())
     }
 
     pub(super) fn abyss_step(&mut self) {
-        let restored: Vec<_> = self
+        let mut due = BTreeMap::new();
+        self.ground_steps.sort_by_key(|step| step.0);
+        for &(_, i, ground) in self.ground_steps.iter().take_while(|step| step.0 <= self.now) {
+            due.insert(i, ground);
+        }
+        self.ground_steps.retain(|step| step.0 > self.now);
+        let changes: Vec<_> = due.into_iter().collect();
+        if !changes.is_empty() {
+            self.change_grounds(&changes);
+        }
+        self.lava_bomb_step();
+    }
+
+    fn lava_toss(&mut self, region: u8, pos: Pos, landing: u64) {
+        let width = self.map.width as usize;
+        let cell = pos.y as usize * width + pos.x as usize;
+        let near = |c: usize| {
+            let (dx, dy) = (
+                (c % width) as f32 - (cell % width) as f32,
+                (c / width) as f32 - (cell / width) as f32,
+            );
+            dx.hypot(dy) <= 3.
+        };
+        match self
+            .lava_bombs
+            .iter_mut()
+            .find(|b| b.region == region && near(b.cell))
+        {
+            Some(bomb) => {
+                bomb.pending.get_or_insert(landing);
+            }
+            None => self.lava_bombs.push(LavaBomb {
+                cell,
+                region,
+                start: None,
+                pending: Some(landing),
+            }),
+        }
+    }
+
+    fn lava_bomb_step(&mut self) {
+        if self.lava_bombs.is_empty() {
+            return;
+        }
+        let now = self.now;
+        for bomb in &mut self.lava_bombs {
+            if bomb.pending.is_some_and(|at| at <= now) {
+                bomb.pending = None;
+                bomb.start = Some(match bomb.start {
+                    Some(start) => now - retriggered(now - start),
+                    None => now,
+                });
+            }
+        }
+        let width = self.map.width as usize;
+        let mut wanted = BTreeMap::new();
+        for bomb in &self.lava_bombs {
+            let Some(start) = bomb.start else { continue };
+            let stage = bomb_stage(now - start);
+            if stage == 0 {
+                wanted.entry(bomb.cell).or_insert(WARNING);
+                continue;
+            }
+            let (x, y) = ((bomb.cell % width) as i32, (bomb.cell / width) as i32);
+            for dy in -3..=3i32 {
+                for dx in -3..=3i32 {
+                    let (cx, cy) = (x + dx, y + dy);
+                    if (dx * dx + dy * dy) as f32 > BOMB_RADII[stage].powi(2) + 0.01
+                        || cx < 0
+                        || cy < 0
+                        || cx >= self.map.width
+                        || cy >= self.map.height
+                    {
+                        continue;
+                    }
+                    let i = cy as usize * width + cx as usize;
+                    let c = &self.map.cells[i];
+                    let original = self.lava_patches.get(&i).copied().unwrap_or(c.ground);
+                    if c.region == bomb.region && original != FLOOR && original != 0xfe && c.object.is_none() {
+                        wanted.insert(i, LAVA);
+                    }
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        for (&i, &ground) in &wanted {
+            if self.map.cells[i].ground != ground {
+                self.lava_patches.entry(i).or_insert(self.map.cells[i].ground);
+                changes.push((i, ground));
+            }
+        }
+        let regions: BTreeSet<_> = self.lava_bombs.iter().map(|b| b.region).collect();
+        let cooled: Vec<_> = self
             .lava_patches
             .iter()
-            .filter(|(i, (deadline, _))| {
-                *deadline <= self.now && self.map.cells[**i].ground == LAVA
+            .filter(|(i, g)| {
+                **g != FLOOR && regions.contains(&self.map.cells[**i].region) && !wanted.contains_key(*i)
             })
-            .map(|(i, (_, ground))| (*i, *ground))
+            .map(|(i, g)| (*i, *g))
             .collect();
-        for (i, ground) in restored {
-            self.change_ground(i, ground);
+        for &(i, _) in &cooled {
+            self.lava_patches.remove(&i);
+        }
+        changes.extend(cooled);
+        if !changes.is_empty() {
+            self.change_grounds(&changes);
+        }
+    }
+
+    pub(super) fn malphas_safe_ground(&mut self, pos: Pos) {
+        // Malphas leaves an Archdemon SafeGround whose ground shots circle 1.15 tiles out turning the lava under and around his
+        // last spot to Red Quad, so his bag can be reached (Release 7.0 server data (early 2013)).
+        let (x, y) = (pos.x.floor() as i32, pos.y.floor() as i32);
+        let changes: Vec<_> = (y - 1..=y + 1)
+            .flat_map(|cy| (x - 1..=x + 1).map(move |cx| (cx, cy)))
+            .filter(|&(cx, cy)| cx >= 0 && cy >= 0 && cx < self.map.width && cy < self.map.height)
+            .map(|(cx, cy)| (cy * self.map.width + cx) as usize)
+            .filter(|&i| self.map.cells[i].ground == LAVA)
+            .map(|i| (i, 0x36))
+            .collect();
+        if !changes.is_empty() {
+            self.change_grounds(&changes);
         }
     }
 
@@ -217,28 +358,46 @@ impl World {
         if kind != IDOL {
             return Ok(());
         }
-        let home = self.entities[&id].home;
-        if self.entities[&id].stage.is_none() {
-            self.entities.get_mut(&id).unwrap().stage = Some(0);
+        let e = &self.entities[&id];
+        let home = e.home;
+        if e.stage.is_none() {
+            // Dormant until hurt: it wakes below 98% HP (Release 7.0 server data (early 2013)); in 2012 it ignored a player
+            // standing 4-5 tiles away until shot (MhDQetb--HY, 2012-06-21, t=6.5-14.3).
+            if i64::from(e.hp) * 50 >= i64::from(self.content.objects[&IDOL].hp) * 49 {
+                return Ok(());
+            }
+            let e = self.entities.get_mut(&id).unwrap();
+            e.stage = Some(0);
+            e.abyss = Some(Runtime::Idol {
+                woke: self.now,
+                next_toss: self.now + 200,
+            });
             self.idol_entrance(home, false)?;
         }
-        if kind == IDOL && self.now >= self.entities[&id].next_aux {
+        let now = self.now;
+        let Some(Runtime::Idol { next_toss, .. }) = &mut self.entities.get_mut(&id).unwrap().abyss
+        else {
+            bail!("Abyss Idol {id} runtime missing")
+        };
+        if now < *next_toss {
+            return Ok(());
+        }
+        *next_toss += 1000;
+        // Each second it lobs a lava trigger 4 tiles out on an axis or 6.5 on a diagonal in a random direction; it lands 1.5 s
+        // later and sets off the lava bomb there (Release 7.0 server data (early 2013)).
+        let k = self.rng.gen_range(0..8);
+        let (angle, range) = (
+            k as f32 * std::f32::consts::FRAC_PI_4,
+            if k % 2 == 0 { 4. } else { 6.5 },
+        );
+        let target = Pos {
+            x: home.x + range * angle.cos(),
+            y: home.y + range * angle.sin(),
+        };
+        if self.walkable(target) {
             let region = self.map.cell(home.x, home.y).unwrap().region;
-            let mut candidates: Vec<_> = self
-                .map
-                .cells
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.region == region && c.ground != LAVA && c.object.is_none())
-                .map(|(i, _)| i)
-                .collect();
-            candidates.shuffle(&mut self.rng);
-            for i in candidates.into_iter().take(6) {
-                let old = self.map.cells[i].ground;
-                self.lava_patches.insert(i, (self.now + 2000, old));
-                self.change_ground(i, LAVA);
-            }
-            self.entities.get_mut(&id).unwrap().next_aux = self.now + 2500;
+            self.telegraph_throw(id, target, 0xffffc600);
+            self.lava_toss(region, target, now + 1500);
         }
         Ok(())
     }
@@ -247,6 +406,10 @@ impl World {
 #[derive(Clone, Debug)]
 pub(super) enum Runtime {
     Boss(Boss),
+    Idol {
+        woke: u64,
+        next_toss: u64,
+    },
     Protector {
         owner: i32,
         orphan: bool,
@@ -278,6 +441,10 @@ struct Landing {
 
 impl Runtime {
     pub(super) fn suspend(&mut self, delta: u64) {
+        if let Self::Idol { woke, next_toss } = self {
+            *woke += delta;
+            *next_toss += delta;
+        }
         if let Self::Boss(b) = self {
             b.entered += delta;
             b.protector += delta;

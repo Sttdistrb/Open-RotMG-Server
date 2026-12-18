@@ -109,10 +109,24 @@ impl World {
                         .now
                         .checked_sub(b.entered)
                         .context("Abyss phase entry is in the future")?
+            } else if e.kind == IDOL {
+                match &e.abyss {
+                    Some(super::abyss::Runtime::Idol { woke, .. }) => self
+                        .now
+                        .checked_sub(*woke)
+                        .context("Abyss Idol woke in the future")?,
+                    _ => 0,
+                }
             } else {
                 elapsed
             };
             let mut schedule = attacks::abyss_schedule(e.kind, elapsed);
+            if e.kind == IDOL && e.stage.is_none() {
+                for attack in &mut schedule.attacks {
+                    attack.enabled = false;
+                }
+                return Ok(Some(schedule));
+            }
             if e.kind == 0x90b
                 && let Some(super::abyss::Runtime::Flamer {
                     terminal: Some(deadline),
