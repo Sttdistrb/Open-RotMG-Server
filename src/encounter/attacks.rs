@@ -698,6 +698,75 @@ pub(crate) fn davy_schedule(kind: u16, stage: u64, age: u64) -> Schedule {
     }
 }
 
+/// Mad Lab shooters by state, Release 7.0 server data (early 2013), madLab.xml (`Shoot` and `Explode` per state;
+/// `auto` volleys start at `defaultAngle` less half the fan, `Explode` at 0°). Projectiles are the 123.5.1 client's.
+pub(crate) fn lab_schedule(kind: u16, stage: u64, hp: i32, max: i32, age: u64) -> Option<Schedule> {
+    use crate::dungeon::lab::{CREATION, hc};
+    let fan = Attack::fan;
+    let ring = |projectile, count, degrees: f32| {
+        Attack::ring(projectile, count, 1, 0.)
+            .fixed(degrees.to_radians())
+            .once()
+    };
+    let below = |tenths: i64| i64::from(hp) * 10 < i64::from(max) * tenths;
+    let attacks = match kind {
+        0x979 | 0x1e25 => vec![fan(0, 2, 30., 1500, 6.)],
+        0x12aa => vec![fan(0, 2, 60., 1000, 8.)],
+        // Ini holds fire; the engaged Experiment's movement sub-states share one clock.
+        0x981 | 0x1e23 if stage > 0 => {
+            return Some(Schedule {
+                state: 1,
+                age,
+                attacks: vec![fan(0, 1, 0., 500, 7.)],
+            });
+        }
+        0x980 | 0x1e24 => match stage {
+            1 => vec![fan(0, 1, 0., 750, 4.5)],
+            2 => vec![fan(1, 1, 0., 900, 5.)],
+            3 => vec![ring(2, 8, 0.).delay(1000)],
+            _ => vec![],
+        },
+        0x982 if stage == 1 => vec![fan(1, 2, 60., 5000, 5.), fan(1, 2, 15., 5000, 5.)],
+        0x982 => vec![fan(0, 3, 30., 1500, 8.5)],
+        0x983 if stage > 0 => vec![fan(
+            stage as u8 - 1,
+            3,
+            30.,
+            [1000, 1200, 1100, 1000][stage as usize - 1],
+            9.,
+        )],
+        CREATION => match stage {
+            hc::FIRST | hc::NORMAL => vec![fan(1, 3, 25., 650, 6.)],
+            // ShootBlast's Shoot sub-state runs from 3.2 s (GetCentered 1.2 s, ChargeUp 2 s) to its Taunt at 9.2 s.
+            hc::BLAST => vec![
+                fan(6, 1, 0., 400, 13.)
+                    .delay(3200)
+                    .enabled((3200..9200).contains(&age)),
+            ],
+            hc::CLOSE => vec![Attack::ring(5, 8, 1000, 0.).fixed(0.)],
+            hc::SLOW => vec![Attack::ring(5, 8, 800, 0.).fixed(0.)],
+            // Charge Up1 Explode: Seccond 0.4 s in below 70 %, Third 0.4 s later below 40 %.
+            hc::UP1X => vec![
+                ring(4, 8, 22.5),
+                ring(4, 8, 0.).delay(400).enabled(below(7)),
+                ring(4, 10, 18.).delay(800).enabled(below(4)),
+            ],
+            // Charge Up2 Explode: First, Seccond or Third, chosen on entry by HP; the Blast ring follows 0.6 s later.
+            hc::UP2X => vec![ring(4, 8, 0.)],
+            hc::UP2X_70 => vec![ring(4, 8, 22.5), ring(6, 8, 0.).delay(600)],
+            hc::UP2X_40 => vec![ring(4, 10, 18.), ring(6, 10, 0.).delay(600)],
+            _ => vec![],
+        },
+        kind if crate::dungeon::lab::scheduled(kind) => vec![],
+        _ => return None,
+    };
+    Some(Schedule {
+        state: stage,
+        age,
+        attacks,
+    })
+}
+
 pub(crate) fn armor_schedule(stage: u64, age: u64) -> Schedule {
     let attacks = match stage {
         0 => vec![],

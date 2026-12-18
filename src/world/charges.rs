@@ -12,6 +12,10 @@ impl Charge {
         self.until += delta;
         self.ready += delta;
     }
+    /// A locked charge is under way.
+    pub(super) fn active(&self) -> bool {
+        self.goal.is_some()
+    }
 }
 impl World {
     pub(super) fn charge_goal(

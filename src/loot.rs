@@ -69,22 +69,24 @@ pub(crate) fn fauna_private_table(kind: u16) -> &'static [(f64, Pick)] {
             (0.015, Tier(3, RINGS)),
             (0.015, Tier(3, ABILITIES)),
         ],
-        // Mad Lab minions' owner-only (purple and cyan bag) equipment, as listed by https://wikiwiki.jp/rmd/Escaped%20Experiment
-        // (2012-12-13), https://wikiwiki.jp/rmd/Enforcer%20Bot%203000 (2013-03-25) and https://wikiwiki.jp/rmd/Rampage%20Cyborg (2014),
-        // in client tiers. Dr Terrible's cage minions share their namesakes' lists. No source gives rates: all are estimates.
-        0x981 | 0x1e23 => &[
-            (0.02, Tier(8, WEAPONS)),
-            (0.02, Tier(7, ARMOR)),
-            (0.01, Tier(4, RINGS)),
-        ],
-        0x980 | 0x1e24 => &[(0.02, Tier(3, ABILITIES)), (0.01, Tier(4, RINGS))],
+        // Mad Lab dungeon minions' owner-only (purple and cyan bag) equipment: Release 7.0 server data (early 2013), madLab.xml
+        // SoulboundLoot, whose tiers are the 123.5.1 client's. Rampage Cyborg keeps the Japanese wiki's T3 ability and T4 ring
+        // (https://wikiwiki.jp/rmd/Rampage%20Cyborg) at estimates close to the XML's 2.5 % and 0.5 %. Dr Terrible's cage
+        // minions carry no equipment.
+        0x981 => &[(0.02, Tier(8, WEAPONS)), (0.04, Tier(7, ARMOR))],
+        0x980 => &[(0.02, Tier(3, ABILITIES)), (0.01, Tier(4, RINGS))],
         0x982 => &[
+            (0.002, Tier(9, WEAPONS)),
             (0.02, Tier(8, WEAPONS)),
-            (0.02, Tier(7, ARMOR)),
-            (0.02, Tier(3, ABILITIES)),
-            (0.02, Tier(4, ABILITIES)),
-            (0.02, Tier(3, RINGS)),
-            (0.01, Tier(4, RINGS)),
+            (0.04, Tier(7, ARMOR)),
+            (0.005, Tier(4, RINGS)),
+            (0.025, Tier(4, ABILITIES)),
+        ],
+        0x983 => &[
+            (0.02, Tier(9, WEAPONS)),
+            (0.04, Tier(7, ARMOR)),
+            (0.005, Tier(4, RINGS)),
+            (0.025, Tier(3, ABILITIES)),
         ],
         _ => &[],
     }
@@ -276,35 +278,45 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             // Release 7.0 gives it 0.3%, raised tenfold like the other Lab uniques.
             (0.03, Item(0xc33)),
             (0.01, Item(crate::endgame::INCANTATION)),
-            (0.2, Tier(8, WEAPONS)),
-            (0.15, Tier(9, WEAPONS)),
-            (0.1, Tier(10, WEAPONS)),
-            (0.05, Tier(11, WEAPONS)),
-            (0.2, Tier(8, ARMOR)),
-            (0.15, Tier(9, ARMOR)),
-            (0.1, Tier(10, ARMOR)),
-            (0.05, Tier(11, ARMOR)),
-            (0.15, Tier(4, ABILITIES)),
-            (0.1, Tier(5, ABILITIES)),
+            // Tier rates: Release 7.0 server data (early 2013), madLab.xml Dr Terrible SoulboundLoot.
+            (0.08, Tier(8, WEAPONS)),
+            (0.1, Tier(9, WEAPONS)),
+            (0.02, Tier(10, WEAPONS)),
+            (0.01, Tier(11, WEAPONS)),
+            (0.15, Tier(8, ARMOR)),
+            (0.08, Tier(9, ARMOR)),
+            (0.05, Tier(10, ARMOR)),
+            (0.03, Tier(11, ARMOR)),
+            (0.1, Tier(4, ABILITIES)),
+            (0.06, Tier(5, ABILITIES)),
         ],
-        // Rolled per account like Dr Terrible's, with its Defense guarantee; every item has a coloured, owner-only bag. A T11 staff
-        // and a Defense from it: https://www.reddit.com/r/RotMG/comments/z253d/_/c60u8dj (2012-08-30); an Experimental Ring in a cyan
-        // bag: https://wikiwiki.jp/rmd/%E3%82%B3%E3%83%A1%E3%83%B3%E3%83%88/Mad%20Lab (2012-08-30). Equipment rates are estimates; the
+        // Rolled per account like Dr Terrible's, with its Defense guarantee; every item has a coloured, owner-only bag. Tier rates,
+        // the T5 ring and the Wisdom: Release 7.0 server data (early 2013), madLab.xml Horrific Creation SoulboundLoot. A T9 dagger
+        // ("rage"), a T11 staff and a Defense from it: https://www.reddit.com/r/RotMG/comments/z253d/_/c60u8dj (2012-08-30); an
+        // Experimental Ring in a cyan bag: https://wikiwiki.jp/rmd/%E3%82%B3%E3%83%A1%E3%83%B3%E3%83%88/Mad%20Lab (2012-08-30). The
         // two uniques take their Release 7.0 rates, as from Dr Terrible.
         crate::dungeon::lab::CREATION => &[
-            (0.1, Tier(10, WEAPONS)),
-            (0.05, Tier(11, WEAPONS)),
-            (0.1, Tier(10, ARMOR)),
-            (0.05, Tier(11, ARMOR)),
-            (0.1, Tier(5, ABILITIES)),
+            (0.2, Tier(8, WEAPONS)),
+            (0.1, Tier(9, WEAPONS)),
+            (0.04, Tier(10, WEAPONS)),
+            (0.025, Tier(11, WEAPONS)),
+            (0.15, Tier(8, ARMOR)),
+            (0.08, Tier(9, ARMOR)),
+            (0.1, Tier(4, ABILITIES)),
+            (0.06, Tier(5, ABILITIES)),
+            (0.06, Tier(5, RINGS)),
+            (0.05, Item(0xa35)),
             (0.05, Item(0xc31)),
             (0.03, Item(0xc33)),
         ],
-        // Public brown bags; Lab minions' equipment is owner-only in `fauna_private_table`. Dr Terrible's minions' bags each held one
-        // Magic Potion: 10 of 10 opened in t0f0_BWpBtw (2012-09-08) t=213-680, and no Health Potion appears in that video.
-        0x1e23..=0x1e25 => &[(0.1, Item(0xa23))],
-        // The Japanese wiki lists Health and Magic potions for every dungeon minion. All 10% rates are estimates.
-        kind if lab_minion(kind) => &[(0.1, Item(0xa22)), (0.1, Item(0xa23))],
+        // Public brown bags; Lab minions' equipment is owner-only in `fauna_private_table`. Rates: Release 7.0 server data (early
+        // 2013), madLab.xml SoulboundLoot. Dr Terrible's minions' bags each held one Magic Potion: 10 of 10 opened in t0f0_BWpBtw
+        // (2012-09-08) t=213-680, and no Health Potion appears in that video, so theirs are Magic Potions at the XML's rates.
+        0x1e23 | 0x1e25 => &[(0.02, Item(0xa23))],
+        0x1e24 | 0x980 => &[(0.03, Item(0xa23))],
+        0x979 => &[(0.01, Item(0xa22)), (0.02, Item(0xa23))],
+        0x981 => &[(0.02, Item(0xa22))],
+        kind if lab_minion(kind) => &[(0.02, Item(0xa22)), (0.03, Item(0xa23))],
         kind if crate::dungeon::lab::ROSTER.contains(&kind) => &[],
         crate::dungeon::jungle::BOSS => &[
             (1., Item(0xc1a)),
@@ -1908,19 +1920,25 @@ mod lab_loot_tests {
     }
 
     #[test]
-    fn horrific_creation_rolls_t10_t11_gear_both_uniques_and_keeps_defense() {
+    fn horrific_creation_rolls_release_7_tiers_both_uniques_and_keeps_defense() {
         let content = content();
         validate(&content, CREATION).unwrap();
+        // Release 7.0 madLab.xml tiers (was T10/T11 weapons and armour and T5 abilities at estimated rates).
         assert_eq!(
             tiers(table(CREATION)),
             [
-                (10, WEAPONS, 0.1),
-                (11, WEAPONS, 0.05),
-                (10, ARMOR, 0.1),
-                (11, ARMOR, 0.05),
-                (5, ABILITIES, 0.1),
+                (8, WEAPONS, 0.2),
+                (9, WEAPONS, 0.1),
+                (10, WEAPONS, 0.04),
+                (11, WEAPONS, 0.025),
+                (8, ARMOR, 0.15),
+                (9, ARMOR, 0.08),
+                (4, ABILITIES, 0.1),
+                (5, ABILITIES, 0.06),
+                (5, RINGS, 0.06),
             ]
         );
+        assert_eq!(unique_rate(CREATION, 0xa35), Some(0.05));
         assert_eq!(unique_rate(CREATION, 0xc31), Some(0.05));
         assert_eq!(unique_rate(CREATION, 0xc33), Some(0.03));
         // Dr Terrible's channel: independent rolls per account (`lab_loot`) plus the guaranteed potion.
@@ -1952,12 +1970,26 @@ mod lab_loot_tests {
         assert!(rewards(&content, BOSS, &mut near(0.03, true)).contains(&0xc33));
         assert!(!rewards(&content, BOSS, &mut near(0.03, false)).contains(&0xc33));
         assert_eq!(participation_reward(BOSS), Some(0xa35));
-        // The rest of his table is unchanged (Release 7.0 rates).
+        // His uniques keep the tenfold Release 7.0 rates; his tiers take the Release 7.0 rates (were 20/15/10/5 % and 15/10 %).
         assert_eq!(unique_rate(BOSS, 0xc30), Some(0.01));
         assert_eq!(unique_rate(BOSS, 0xc32), Some(0.02));
         assert_eq!(unique_rate(BOSS, 0xc31), Some(0.05));
         assert_eq!(unique_rate(BOSS, crate::endgame::INCANTATION), Some(0.01));
-        assert_eq!(tiers(table(BOSS)).len(), 10);
+        assert_eq!(
+            tiers(table(BOSS)),
+            [
+                (8, WEAPONS, 0.08),
+                (9, WEAPONS, 0.1),
+                (10, WEAPONS, 0.02),
+                (11, WEAPONS, 0.01),
+                (8, ARMOR, 0.15),
+                (9, ARMOR, 0.08),
+                (10, ARMOR, 0.05),
+                (11, ARMOR, 0.03),
+                (4, ABILITIES, 0.1),
+                (5, ABILITIES, 0.06),
+            ]
+        );
     }
 
     #[test]
@@ -1965,21 +1997,24 @@ mod lab_loot_tests {
         let content = content();
         for kind in MINIONS {
             assert!(ROSTER.contains(&kind) && lab_minion(kind), "{kind:#x}");
-            // One public roll per kill. Dungeon minions: Health and Magic potions at 10% each. Dr Terrible's cage minions: Magic
-            // potions only, as in every 2012 bag read from them.
-            let potions: &[u16] = if (0x1e23..=0x1e25).contains(&kind) {
-                assert!(
-                    matches!(table(kind), [(mp, Pick::Item(0xa23))] if *mp == 0.1),
-                    "{kind:#x}"
-                );
-                &[0xa23]
-            } else {
-                assert!(
-                    matches!(table(kind), [(hp, Pick::Item(0xa22)), (mp, Pick::Item(0xa23))] if *hp == 0.1 && *mp == 0.1),
-                    "{kind:#x}"
-                );
-                &[0xa22, 0xa23]
+            // One public roll per kill at the Release 7.0 rates (were 10 % estimates). Dr Terrible's cage minions: Magic potions
+            // only, as in every 2012 bag read from them.
+            let expected: &[(f64, u16)] = match kind {
+                0x979 => &[(0.01, 0xa22), (0.02, 0xa23)],
+                0x980 | 0x1e24 => &[(0.03, 0xa23)],
+                0x981 => &[(0.02, 0xa22)],
+                0x1e23 | 0x1e25 => &[(0.02, 0xa23)],
+                _ => &[(0.02, 0xa22), (0.03, 0xa23)],
             };
+            let drops: Vec<_> = table(kind)
+                .iter()
+                .map(|(chance, pick)| match pick {
+                    Pick::Item(item) => (*chance, *item),
+                    Pick::Tier(..) => panic!("{kind:#x}: public equipment"),
+                })
+                .collect();
+            assert_eq!(drops, expected, "{kind:#x}");
+            let potions: Vec<_> = expected.iter().map(|(_, item)| *item).collect();
             assert!(!private(kind) && independent(kind));
             assert_eq!(attempts(kind, 4), 1);
             assert_eq!(rewards(&content, kind, &mut every_roll()), potions);
@@ -1997,27 +2032,33 @@ mod lab_loot_tests {
                 assert!(content.objects[&item].bag_type > 0, "{kind:#x} {item:#x}");
             }
         }
+        // Release 7.0 lists for the Experiment, Enforcer and Crusher; the Cyborg keeps its estimates; cage minions carry none.
         type Tiers<'a> = &'a [(u8, &'static [i32], f64)];
-        let experiment: Tiers = &[(8, WEAPONS, 0.02), (7, ARMOR, 0.02), (4, RINGS, 0.01)];
+        let experiment: Tiers = &[(8, WEAPONS, 0.02), (7, ARMOR, 0.04)];
         let cyborg: Tiers = &[(3, ABILITIES, 0.02), (4, RINGS, 0.01)];
         let enforcer: Tiers = &[
+            (9, WEAPONS, 0.002),
             (8, WEAPONS, 0.02),
-            (7, ARMOR, 0.02),
-            (3, ABILITIES, 0.02),
-            (4, ABILITIES, 0.02),
-            (3, RINGS, 0.02),
-            (4, RINGS, 0.01),
+            (7, ARMOR, 0.04),
+            (4, RINGS, 0.005),
+            (4, ABILITIES, 0.025),
+        ];
+        let crusher: Tiers = &[
+            (9, WEAPONS, 0.02),
+            (7, ARMOR, 0.04),
+            (4, RINGS, 0.005),
+            (3, ABILITIES, 0.025),
         ];
         let potions_only: Tiers = &[];
         for (kind, expected) in [
             (0x981, experiment),
-            (0x1e23, experiment),
+            (0x1e23, potions_only),
             (0x980, cyborg),
-            (0x1e24, cyborg),
+            (0x1e24, potions_only),
             (0x982, enforcer),
             (0x979, potions_only),
             (0x1e25, potions_only),
-            (0x983, potions_only),
+            (0x983, crusher),
         ] {
             assert_eq!(tiers(fauna_private_table(kind)), expected, "{kind:#x}");
             assert_eq!(fauna_private_table(kind).len(), expected.len(), "{kind:#x}");
