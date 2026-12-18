@@ -62,6 +62,20 @@ impl Attack {
         Self::fan(projectile, count, 360. / count as f32, interval, range)
             .offset(180. - 180. / count as f32)
     }
+    /// A Release 7.0 `type="auto"` Shoot: `count` shots `gap` degrees apart starting at `default_angle − gap·(count/2)` (integer division),
+    /// so even counts are not centred on `default_angle`.
+    pub(super) fn auto(
+        projectile: u8,
+        count: usize,
+        gap: f32,
+        default_angle: f32,
+        interval: u64,
+    ) -> Self {
+        let centre = (count - 1) as f32 / 2. - (count / 2) as f32;
+        Self::fan(projectile, count, gap, interval, 0.)
+            .fixed(default_angle.to_radians())
+            .offset(centre * gap)
+    }
     pub(super) fn grenade(radius: f32, damage: i32, interval: u64, range: f32) -> Self {
         Self {
             action: Action::Grenade { radius, damage },
@@ -701,15 +715,16 @@ pub(crate) fn davy_schedule(kind: u16, stage: u64, age: u64) -> Schedule {
 pub(crate) fn armor_schedule(stage: u64, age: u64) -> Schedule {
     let attacks = match stage {
         0 => vec![],
-        // Awake: 2 Armor Sword Attacks per volley (Japanese wiki "otherwise x2"); spread and cadence are reconstruction.
-        1 => vec![Attack::fan(0, 2, 15., 600, 10.)],
+        // Awake: 2 Armor Sword Attacks 17° apart at a player within 4 tiles every 0.75 s (Release 7.0 server data, early 2013,
+        // oryxCastle.xml AttackOne; Japanese wiki "otherwise x2").
+        1 => vec![Attack::fan(0, 2, 17., 750, 4.)],
         // Regen: one 6-shot ring on entry and one ≈1.3 s later (bBQRbAoRP_g 2012-04-01 t=168.0-172.4).
         2 => vec![
             Attack::fan(0, 6, 60., 1, 0.).fixed(0.).once(),
             Attack::fan(0, 6, 60., 1, 0.).fixed(0.).delay(1300).once(),
         ],
-        // "Afterwards its Armor Sword Attack fires faster" (Japanese wiki); the rate is reconstruction.
-        3 => vec![Attack::fan(0, 2, 15., 400, 10.)],
+        // "Afterwards its Armor Sword Attack fires faster" (Japanese wiki): AttackOne every 0.4 s in part3.
+        3 => vec![Attack::fan(0, 2, 17., 400, 4.)],
         _ => panic!("invalid Suit of Armor phase"),
     };
     Schedule {
@@ -756,8 +771,9 @@ pub(crate) fn guardian_schedule(
                 })
             })
             .collect(),
-        // Each 1.0 s cycle: Right fan A (7 × P1, 26° apart, centred east) at 0, Right fan B (8 × P1, 22° apart from -66° to +88°) and Left fan A'
-        // (centred west) at 0.20 s, Left fan B' (B rotated 180°) at 0.38 s; every pass is simultaneous (5ZRsiTUcKts t=144.55-148.56, HL t=659.30-663.34).
+        // Each 1.0 s cycle: Right fan A (7 × P1, 26° apart, centred east) at 0, Right fan B (8 × P1, 22° apart from -88° to +66°, the uncentred
+        // auto spread of Release 7.0 oryxCastle.xml superBlast) and Left fan A' (centred west) at 0.20 s, Left fan B' (B rotated 180°) at 0.38 s;
+        // every pass is simultaneous (5ZRsiTUcKts t=144.55-148.56, HL t=659.30-663.34).
         GuardianBlock::Centre => (0..5u64)
             .flat_map(|cycle| {
                 let t = GUARDIAN_RUN_MS + cycle * 1000;
@@ -796,13 +812,14 @@ pub(crate) fn guardian_schedule(
         attacks,
     }
 }
-/// Insect Minion: aimed Stings plus a 6-shot Sting ring 60° apart (bBQRbAoRP_g 2012-04-01 t=285.75, 294.9); once its Commander is hit it turns red and adds
-/// rings of Sting Status (t=299.3-299.6; "If the Commander is attacked, they will turn red and add in frequent rings", RealmEye 2017). Cadences are reconstruction.
+/// Insect Minion: a 6-shot Sting ring 60° apart centred on a player within 1.8 tiles every 1.2 s; under its Commander's attack order it is
+/// red and adds Sting Status rings every 0.5 s (Release 7.0 server data, early 2013, oryxCastle.xml). 6-rings and red Sting Status rings
+/// in footage: bBQRbAoRP_g 2012-04-01 t=285.75, 294.9, 299.3-299.6.
 pub(crate) fn insect_schedule(red: bool, age: u64) -> Schedule {
     let fan = Attack::fan;
-    let mut attacks = vec![fan(0, 1, 0., 250, 10.), Attack::ring(0, 6, 1500, 10.)];
+    let mut attacks = vec![fan(0, 6, 60., 1200, 1.8)];
     if red {
-        attacks.push(Attack::ring(1, 6, 1500, 10.).delay(750));
+        attacks.push(fan(1, 6, 60., 500, 1.8));
     }
     Schedule {
         state: u64::from(red),
@@ -810,26 +827,104 @@ pub(crate) fn insect_schedule(red: bool, age: u64) -> Schedule {
         attacks,
     }
 }
-/// The Oryx Brute alternates RING and CHARGE states of random length (bBQRbAoRP_g 2012-04-01 t=37-102).
-pub(crate) fn brute_schedule(charge: bool, serial: u64, age: u64) -> Schedule {
+/// Insect Commander: no shot of its own; an 80-damage grenade (radius 3) at a player within 5 tiles every 1.2 s (Release 7.0 server data,
+/// early 2013, oryxCastle.xml).
+pub(crate) fn commander_attacks() -> Vec<Attack> {
+    vec![Attack::grenade(3., 80, 1200, 5.)]
+}
+/// Eye Warrior, while buzzing (5 s from a player coming within 2 tiles): 8 Swipes 45° apart every 2 s within 1 tile and an aimed Knight
+/// Blast Sm every 0.25 s within 5 tiles (Release 7.0 server data, early 2013, oryxCastle.xml AttackOne). 8-shot rings in footage:
+/// bBQRbAoRP_g 2012-04-01 t=51.6, 120.6.
+pub(crate) fn eye_warrior_schedule(buzzing: bool, age: u64) -> Schedule {
     let fan = Attack::fan;
-    let attacks = if charge {
+    Schedule {
+        state: 0,
+        age,
+        attacks: vec![
+            fan(0, 8, 45., 2000, 1.).enabled(buzzing),
+            fan(1, 1, 0., 250, 5.).enabled(buzzing),
+        ],
+    }
+}
+/// Oryx Knight by mode. Attack1, Hold and Far keep the 2012 bursts; Atk3 fires 4 Knight Lines 10° apart within 4 tiles every 0.4 s; Attack2
+/// a Bubble every 0.15 s (the next 0.2 s tick) within 10 tiles and 4-way Knight Blast Sm crosses at 0° and 45° (0.5 s later) every 1 s
+/// (Release 7.0 server data, early 2013, oryxCastle.xml AttackThree and AttackTwo).
+pub(crate) fn knight_schedule(mode: crate::endgame::KnightMode, serial: u64, age: u64) -> Schedule {
+    use crate::endgame::KnightMode;
+    let (fan, auto) = (Attack::fan, Attack::auto);
+    let attacks = match mode {
+        KnightMode::Atk3 => vec![fan(3, 4, 10., 400, 4.)],
+        KnightMode::Attack2 => vec![
+            fan(1, 1, 0., 200, 10.),
+            auto(2, 4, 90., 0., 1000),
+            auto(2, 4, 90., 45., 1000).delay(500),
+        ],
+        KnightMode::Hold | KnightMode::Attack1 | KnightMode::Far => knight_bursts(),
+    };
+    Schedule {
+        state: serial,
+        age,
+        attacks,
+    }
+}
+// Swipe Spin (Slowed) bursts: 3 aimed shots, then 2 at the same outer angles 0.14-0.21 s later; spacing 8.5-18.7° (fzgFSFVN8nY, bBQRbAoRP_g).
+// The burst period is unresolved (3.0 s and 0.45 s readings, both LOW). Bubble, Line and Knight Blast Sm crosses were never seen in ≈38 s of
+// 2012 Knight footage, which never kept a player within 5 tiles for the 5 s before Atk3.
+fn knight_bursts() -> Vec<Attack> {
+    vec![
+        Attack::fan(0, 3, 15., 3000, 10.),
+        Attack::fan(0, 2, 30., 3000, 10.).delay(170),
+    ]
+}
+/// One Living Floor ring of 18 Mute Spells 20° apart: aimed (predictive 1) or the fixed auto ring from 90° (Release 7.0 server data, early
+/// 2013, oryxCastle.xml CloseTarget Attack1 / Attack2). A new `serial` per ring.
+pub(crate) fn floor_schedule(aimed: bool, serial: u64, age: u64) -> Schedule {
+    let range = crate::endgame::FLOOR_RING_RANGE;
+    Schedule {
+        state: serial,
+        age,
+        attacks: vec![if aimed {
+            Attack::fan(0, 18, 20., 1, range).predict(1.).once()
+        } else {
+            Attack::auto(0, 18, 20., 90., 1).once()
+        }],
+    }
+}
+/// The Oryx Brute alternates RING and CHARGE states of random length (bBQRbAoRP_g 2012-04-01 t=37-102); below 35 % it only charges (Part2).
+pub(crate) fn brute_schedule(charge: bool, part2: bool, serial: u64, age: u64) -> Schedule {
+    use crate::endgame::{BRUTE_PART2_CHARGE_MS, BRUTE_PART2_CYCLE_MS};
+    let (fan, auto) = (Attack::fan, Attack::auto);
+    // Rush: one shot at the player and two at ±30° (40° × 1 plus 60° × 2); Part2 three at 0/±40° plus the ±30° pair (Release 7.0 server
+    // data, early 2013, oryxCastle.xml AttackOne sh1/sh2).
+    let rush = |at: u64| {
+        [
+            fan(0, if part2 { 3 } else { 1 }, 40., 1, 20.)
+                .delay(at)
+                .once(),
+            fan(0, 2, 60., 1, 20.).delay(at).once(),
+        ]
+    };
+    let attacks = if part2 {
+        // AttackOne p1 (3 s) then p2 (1 s): Rush from 0.25 s every 0.15 s, which fires on every 0.2 s tick.
+        return Schedule {
+            state: serial * 2 + 1 + (age / BRUTE_PART2_CYCLE_MS) * 1_000_000,
+            age: age % BRUTE_PART2_CYCLE_MS,
+            attacks: (400..BRUTE_PART2_CHARGE_MS)
+                .step_by(200)
+                .flat_map(rush)
+                .collect(),
+        };
+    } else if charge {
         // Each 2.5 s dash: 0.45 s after it starts, Rush volleys at the player every ≈0.2 s for ≈1.6 s (fzgFSFVN8nY 2012-08-10; second dash 2.45 s after the first).
-        // A volley spans about ±50°: 3 shots 50° apart is the best estimate (LOW).
         (0..2u64)
-            .flat_map(|dash| {
-                (0..8u64).map(move |k| {
-                    fan(0, 3, 50., 1, 20.)
-                        .delay(dash * 2500 + 450 + k * 200)
-                        .once()
-                })
-            })
+            .flat_map(|dash| (0..8u64).flat_map(move |k| rush(dash * 2500 + 450 + k * 200)))
             .collect()
     } else {
         // 12 Knight Blast Sm 30° apart, then 12 Brute Lines 0.39-0.45 s later, every ≈2.2 s (4 bursts); a 1.3 s RING had none, so the first comes later.
+        // Both are fixed rings, the Lines turned 15° from the Blasts (Release 7.0 server data, early 2013, oryxCastle.xml AttackTwo).
         vec![
-            fan(2, 12, 30., 2200, 20.).delay(1500),
-            fan(1, 12, 30., 2200, 20.).delay(1920),
+            auto(2, 12, 30., 0., 2200).delay(1500),
+            auto(1, 12, 30., 15., 2200).delay(1920),
         ]
     };
     Schedule {
@@ -871,12 +966,12 @@ pub(crate) fn endgame_schedule(kind: u16, hp: i32, max_hp: i32, elapsed: u64) ->
             fan(0, 5, 72., 2000, 0.).fixed(36f32.to_radians()),
             fan(0, 5, 72., 2000, 0.).fixed(0.).delay(600),
         ],
-        // Swipe Spin (Slowed) bursts: 3 aimed shots, then 2 at the same outer angles 0.14-0.21 s later; spacing 8.5-18.7° (fzgFSFVN8nY, bBQRbAoRP_g).
-        // The burst period is unresolved (3.0 s and 0.45 s readings, both LOW). Bubble, Line and a Knight Blast Sm ring were never seen in ≈38 s of 2012 Knight footage.
-        0xd83 => vec![
-            fan(0, 3, 15., 3000, 10.),
-            fan(0, 2, 30., 3000, 10.).delay(170),
-        ],
+        // Knights, Eye Warriors and Living Floors run World state (knight_schedule, eye_warrior_schedule, floor_schedule); these are the
+        // stateless defaults.
+        0xd83 => knight_bursts(),
+        0xd81 => return Some(eye_warrior_schedule(true, elapsed)),
+        0xd87 => vec![Attack::auto(0, 18, 20., 90., 900)],
+        0xd7f => commander_attacks(),
         0x1741..=0x174e => return Some(oryx1_summon_schedule(kind, elapsed)),
         // Each Goo fires its selected speed-0, 6000 ms MultiHit projectile once: the puddle is the hazard.
         0xdf0 => vec![fan(0, 1, 0., 1, 0.).fixed(0.).once()],
@@ -991,131 +1086,168 @@ impl Clocks {
     }
 }
 
-/// Oryx the Mad God 1 by phase (endgame::oryx1). `age` runs from the phase taunt
-/// (from "All who look…" in the Gaze), `serial` restarts every clock per phase instance, and nothing fires during the Gaze lead-in.
-/// Fixed angles are world radians with y south, so clockwise on screen raises the angle.
+/// Oryx the Mad God 1 by phase (endgame::oryx1). `age` runs from the phase's first tick, `serial` restarts every clock per phase
+/// instance, and nothing fires asleep or in a break. Release 7.0 server data (early 2013), dungeons/oryxChamber.xml, unless a line cites
+/// footage. Fixed angles are world degrees with y south, so clockwise on screen raises the angle.
 pub(crate) fn oryx1_schedule(
     phase: crate::endgame::oryx1::Phase,
     serial: u64,
     age: u64,
-    hp: i32,
-    lead_in: bool,
+    long: bool,
 ) -> Schedule {
-    use crate::endgame::oryx1::{GRID_MS, LOW_HP, Phase::*, RAGE_HEAL_MS};
-    let fan = Attack::fan;
+    use crate::endgame::oryx1::{
+        DANCE_SETUP_MS, GRID_MS, Phase::*, RAGE_CHASE_MS, RAGE_CYCLE_MS, RAGE_HEAL_MS,
+    };
+    let (fan, auto) = (Attack::fan, Attack::auto);
     let once = |attack: Attack, at: u64| attack.delay(at).once().enabled(age <= at + 100);
-    let between =
-        |attack: Attack, from: u64, to: u64| attack.delay(from).enabled((from..to).contains(&age));
-    // The ring angle between instances is unmeasured; each instance turns its fixed rings differently.
-    let turn = (serial * 13 % 36) as f32;
-    if lead_in {
-        return Schedule {
-            state: serial * 2,
-            age,
-            attacks: vec![],
-        };
-    }
+    let window = |attack: Attack, delay: u64, from: u64, to: u64| {
+        attack.delay(delay).enabled((from..to).contains(&age))
+    };
     let attacks = match phase {
-        // Alone, he answers the arrivals with an orange fan of ≈8-9 Fire Bolts (M3Of4Q7Ag7Q 2012-06-28 t=396.5) and single Green Stars
-        // (Japanese wiki: Fire Bolt ×9, Green Star ×1; old wiki "wide Fire Bolt shotguns and single Green Stars"). Cadence and spread unmeasured.
-        Alone => vec![fan(3, 9, 10., 1000, 20.), fan(4, 1, 0., 1000, 16.)],
-        // Minion phases: aimed Green Star fans (Japanese wiki ×4, old wiki "4-star shotgun"; green stars at ZdjeB9t-n5w t=144); the later ones
-        // add three armour-piercing White Bolts in scattered directions (Japanese wiki; old wiki "armor-piercing shots and slow stars").
-        Opening => vec![fan(4, 4, 10., 1000, 16.)],
+        Asleep | Break => vec![],
+        // just_like_old_times: 9 Fire Bolts (default 9° spread, predictive 0.5) and one Green Star every 0.8 s within 12 tiles, from 1 s.
+        Alone => vec![
+            fan(3, 9, 9., 800, 12.).chance(0.5).delay(1_000),
+            fan(4, 1, 0., 800, 12.).delay(1_000),
+        ],
+        // MakeMinions: 4 Green Stars every 0.8 s, range 22.
+        Opening => vec![fan(4, 4, 9., 800, 22.)],
+        // MinionToss: 4 Green Stars every 2.4 s; armour-piercing White Bolts at the player and at ±90° every 1 s, range 8.5, predictive 0.5.
         Minions => vec![
-            fan(4, 4, 10., 1000, 16.),
-            fan(2, 3, 120., 1000, 0.).fixed((turn * 10. + age as f32 * 0.137).to_radians()),
+            fan(4, 4, 9., 2_400, 22.),
+            fan(2, 2, 180., 1_000, 8.5).chance(0.5),
+            fan(2, 1, 0., 1_000, 8.5).chance(0.5),
         ],
-        // A pulse every ≈2.0 s: 10 White Superblasts exactly 36° apart at a constant angle with a 24-ball White Ball torus; the first pulse of
-        // each run adds 36 Quiet spinners; between the runs a 4-arm White Blue Bubble spiral turns 12.5° clockwise per 0.2 s volley for ≈7 s
-        // (tg7tAkfKGUE 2012-09-12, which plays 1.78× fast, and exMHglbJ98E 2012-08-15).
+        // WhitePlanet: Attack (1.8 s) and Attack3 (13.8 s) fire a 24-ball White Ball torus every 2 s, 10 White Superblasts at 0° 1 s after
+        // each torus and 10 more turned 18° with the next torus, and 36 Quiet spinners once 0.6 s in; Attack2 (5.8-13.8 s) turns a 4-arm
+        // White Blue Bubble spiral 12° per 0.2 s. A Superblast set without a torus leaves Oryx ≈1 s after each torus (tg7tAkfKGUE
+        // 2012-09-12 t=128-131 at 1.78×).
         Planets => {
-            let spiral = (age.saturating_sub(7_000) / 200) as f32 * 12.5;
-            vec![
-                between(
-                    fan(16, 10, 36., 2000, 0.).fixed(turn.to_radians()),
-                    2_800,
-                    7_000,
-                ),
-                between(fan(6, 24, 15., 2000, 0.).fixed(0.), 2_800, 7_000),
-                once(fan(13, 36, 10., 1, 0.).fixed(0.), 2_800),
-                between(
-                    fan(5, 4, 90., 200, 0.).fixed((turn + spiral).to_radians()),
-                    7_000,
-                    14_000,
-                ),
-                between(
-                    fan(16, 10, 36., 2000, 0.).fixed(turn.to_radians()),
-                    14_400,
-                    u64::MAX,
-                ),
-                between(fan(6, 24, 15., 2000, 0.).fixed(0.), 14_400, u64::MAX),
-                once(fan(13, 36, 10., 1, 0.).fixed(0.), 14_400),
-            ]
+            let mut attacks = vec![];
+            for (from, to) in [(1_800, 5_800), (13_800, 20_000)] {
+                attacks.push(window(auto(6, 24, 15., 0., 2_000), from, from, to));
+                attacks.push(once(auto(13, 36, 10., 0., 1), from + 600));
+                attacks.push(window(auto(16, 10, 36., 0., 2_000), from + 1_000, from, to));
+                attacks.push(window(
+                    auto(16, 10, 36., 18., 2_000),
+                    from + 2_000,
+                    from,
+                    to,
+                ));
+            }
+            attacks.extend(
+                (0..40u64)
+                    .map(|k| once(auto(5, 4, 90., 12. * (k % 15) as f32, 1), 5_800 + k * 200)),
+            );
+            attacks
         }
-        // From ≈4 s a Quiet spinner ring (≈36) then a Weak one 0.55-0.8 s later, every ≈7.2 s; from ≈5 s a ring of ≈18 White Balls every 0.60 s
-        // (M3Of4Q7Ag7Q t=449.2-466.4; exMHglbJ98E t≈156.4). The bombs are thrown by World::oryx_step.
-        Silence => vec![
-            fan(13, 36, 10., 7200, 0.).fixed(0.).delay(4_000),
-            fan(14, 36, 10., 7200, 0.)
-                .fixed(5f32.to_radians())
-                .delay(4_700),
-            fan(6, 18, 20., 600, 0.).fixed(0.).delay(5_000),
-        ],
-        // Three P9 balls 120° apart every ≈0.92 s (alternating ≈0.82 / 1.03 s; the triangle turns between volleys, so aimed), a Blind ring of
-        // 8 every ≈1.5 s and a Silver Shield ring hugging him (count and cadence unmeasured: 10 per 0.5 s is an estimate). No bombs
-        // (ZdjeB9t-n5w t=0.0-26.6, M3Of4Q7Ag7Q t=468-481).
+        // CircleCombat, from 4 s in 7 s cycles: a Quiet spinner ring, a Weak one 0.6 s later, and 15 White Bullets every 0.6 s from 0.8 s.
+        // The bombs are thrown by World::oryx_step.
+        Silence => {
+            let mut attacks = vec![];
+            for cycle in [4_000u64, 11_000, 18_000] {
+                attacks.push(once(auto(13, 36, 10., 0., 1), cycle));
+                attacks.push(once(auto(14, 36, 10., 5., 1), cycle + 600));
+                attacks.extend(
+                    (0..11u64)
+                        .map(|k| cycle + 800 + 600 * k)
+                        .filter(|at| *at < 21_000)
+                        .map(|at| once(auto(0, 15, 24., 90., 1), at)),
+                );
+            }
+            attacks
+        }
+        // ArtifactDance: a 300° Silver Shield arc every 0.5 s from 1.5 s; three 400-damage White Bullets 120° apart at a player every 0.9 s
+        // (Attacking1/2/3) alternating with 6 Blind bullets 45° apart every 1.5 s (Being_defended1/2).
         Artifacts => vec![
-            fan(9, 3, 120., 920, 20.).delay(5_300),
-            fan(8, 8, 45., 1500, 0.)
-                .fixed(turn.to_radians())
-                .delay(5_300),
-            fan(7, 10, 36., 500, 0.).fixed(0.).delay(5_300),
+            auto(7, 10, 30., 90., 500).delay(1_500),
+            window(fan(9, 3, 120., 900, 8.), 1_500, 0, 6_000),
+            window(fan(8, 6, 45., 1_500, 8.), 6_000, 6_000, 11_000),
+            window(fan(9, 3, 120., 900, 8.), 12_500, 11_000, 17_000),
+            window(fan(8, 6, 45., 1_500, 8.), 17_000, 17_000, 22_000),
+            window(fan(9, 3, 120., 900, 8.), 23_500, 22_000, u64::MAX),
         ],
-        // Two White Flames 10° apart at a player every ≈0.5 s (27 pairs); below ≈half HP also one White Blue Bubble every ≈0.2 s through 8 fixed
-        // directions 45° apart in a fixed scrambled order (absent at ≥55.6 % and 63 %; ZdjeB9t-n5w t=124.5-137.0).
+        // Hadouken: two White Flames 10° apart at a player every 0.5 s (range 10, predictive 0.6). Below 55 % ("Big") also one White Blue
+        // Bubble every ≈0.2 s through 8 fixed directions 45° apart in a fixed scrambled order (absent at ≥55.6 % and 63 %; ZdjeB9t-n5w
+        // t=124.5-137.0).
         Gaze => {
             const ORDER: [f32; 8] = [90., 270., 315., 135., 0., 180., 45., 225.];
             vec![
-                fan(1, 2, 10., 500, 20.),
+                fan(1, 2, 10., 500, 10.).chance(0.6),
                 fan(5, 1, 0., 200, 0.)
                     .fixed(ORDER[(age / 200 % 8) as usize].to_radians())
-                    .enabled(hp < LOW_HP),
+                    .enabled(long),
             ]
         }
-        // Not in view in any real-time dance: the 2012 wiki, the guide and the Japanese wiki give white bullets in scattered directions inside
-        // the ring (Japanese wiki: P12 ×4) plus the same spinners and bombs as BE SILENT. Cadences are estimates.
-        Dance => vec![
-            fan(13, 36, 10., 7200, 0.).fixed(0.).delay(4_000),
-            fan(14, 36, 10., 7200, 0.)
-                .fixed(5f32.to_radians())
-                .delay(4_700),
-            fan(12, 4, 90., 400, 0.)
-                .fixed((age as f32 * 0.31).to_radians())
-                .delay(2_000),
-        ],
-        // 3 White Superblasts 120° apart every ≈0.6 s (LOW) and Parametric White Balls looping close around him (2-3 seen) (ZdjeB9t-n5w
-        // t=229.9-231.1).
+        // BulletDance, from 2 s in 4.2 s cycles of six 0.7 s states: 4-way P12 crosses stepping 7.5° (each state's shooters at their
+        // offsets, 0.35 s cooldowns firing on the next 0.2 s tick), and in every other cycle a Quiet spinner ring then a Weak one 0.5 s
+        // later. The bombs are thrown by World::oryx_step.
+        Dance => {
+            const VOLLEYS: [(u64, f32, &[u64]); 15] = [
+                (0, 0., &[200, 600]),
+                (0, 45., &[600]),
+                (1, 7.5, &[600]),
+                (1, 52.5, &[200, 600]),
+                (1, 75., &[0, 400]),
+                (2, 15., &[200, 600]),
+                (2, 60., &[600]),
+                (3, 22.5, &[600]),
+                (3, 67.5, &[200, 600]),
+                (3, 90., &[0, 400]),
+                (4, 30., &[200, 600]),
+                (4, 75., &[600]),
+                (5, 37.5, &[600]),
+                (5, 82.5, &[200, 600]),
+                (5, 105., &[0, 400]),
+            ];
+            let mut attacks = vec![];
+            for (k, cycle) in (DANCE_SETUP_MS..21_000).step_by(4_200).enumerate() {
+                if k % 2 == 0 {
+                    attacks.push(once(auto(13, 36, 10., 0., 1), cycle + 700));
+                    attacks.push(once(auto(14, 36, 10., 5., 1), cycle + 1_200));
+                }
+                for (state, angle, offsets) in VOLLEYS {
+                    for offset in offsets {
+                        let at = cycle + 700 * state + offset;
+                        if at < 21_000 {
+                            attacks.push(once(auto(12, 4, 90., angle, 1), at));
+                        }
+                    }
+                }
+            }
+            attacks
+        }
+        // Orbitals: 3 Parametric White Balls every 1 s; 3 White Superblasts 120° apart at a player every 1 s; Weak White Ball Blast rings of
+        // 10 at 0° and at 18° every 5.2 s.
         Cosmic => vec![
-            fan(16, 3, 120., 600, 0.)
-                .fixed(-90f32.to_radians())
-                .delay(2_800),
-            fan(15, 3, 120., 2000, 0.).fixed(0.).delay(2_800),
+            auto(15, 3, 120., 0., 1_000).delay(400),
+            fan(16, 3, 120., 1_000, 8.).delay(1_200),
+            auto(19, 10, 36., 0., 5_200).delay(4_000),
+            auto(19, 10, 36., 18., 5_200).delay(4_600),
         ],
-        // After ≈3.5 s standing he chases with spreads of 4-6 Dazing White Star Stunners and 2-3 White Ball Blasts at the target
-        // (ZdjeB9t-n5w t=350.5-353.2); cadences unmeasured.
+        // ChaseCourse/Chase after ≈3.5 s standing (ZdjeB9t-n5w t=350.5-353.2): 5 Dazing White Star Stunners 25° apart every 2 s (predictive
+        // 1); 2 White Ball Blasts 30° apart and 3 at 20°, each every 1.2 s, 0.6 s apart.
         Grid => vec![
-            fan(18, 5, 15., 1000, 12.).delay(GRID_MS),
-            fan(17, 3, 8., 1500, 25.).delay(GRID_MS),
+            fan(18, 5, 25., 2_000, 8.).predict(1.).delay(GRID_MS + 200),
+            fan(17, 2, 30., 1_200, 8.).delay(GRID_MS + 600),
+            fan(17, 3, 20., 1_200, 8.).delay(GRID_MS + 1_200),
         ],
-        // After the heal a ring of 12 White Star Stunners 30° apart (ZdjeB9t-n5w t=413.6), then stars and White Ball Blast fans at the chased
-        // player plus the Gaze's twin White Flames (Japanese wiki P18 ×6, P1 ×2, P17 ×3; old-wiki guide "every bullet from" the Gaze).
-        Rage => vec![
-            once(fan(18, 12, 30., 1, 0.).fixed(0.), RAGE_HEAL_MS),
-            fan(18, 6, 12., 1000, 12.).delay(RAGE_HEAL_MS + 1000),
-            fan(1, 2, 10., 1000, 8.).delay(RAGE_HEAL_MS + 1000),
-            fan(17, 3, 8., 1500, 25.).delay(RAGE_HEAL_MS + 1000),
-        ],
+        // After the heal a ring of 12 White Star Stunners 30° apart (ZdjeB9t-n5w t=413.6). AllIn/Chase, re-entered every 20 s: two White
+        // Flames 16° apart every 1.2 s (range 14, predictive 0.75), 6 stars 25° apart every 3.4 s from 3 s (predictive 1) and 4 White Ball
+        // Blasts 90° apart every 2 s from 1 s (predictive 0.6).
+        Rage if age < RAGE_CHASE_MS => vec![once(fan(18, 12, 30., 1, 0.).fixed(0.), RAGE_HEAL_MS)],
+        Rage => {
+            let chase = age - RAGE_CHASE_MS;
+            return Schedule {
+                state: (1 << 40) | (serial << 16) | (chase / RAGE_CYCLE_MS),
+                age: chase % RAGE_CYCLE_MS,
+                attacks: vec![
+                    fan(1, 2, 16., 1_200, 14.).chance(0.75),
+                    fan(18, 6, 25., 3_400, 8.).predict(1.).delay(3_000),
+                    fan(17, 4, 90., 2_000, 8.).chance(0.6).delay(1_000),
+                ],
+            };
+        }
     };
     Schedule {
         state: serial * 2 + 1,
@@ -1123,42 +1255,62 @@ pub(crate) fn oryx1_schedule(
         attacks,
     }
 }
-/// Oryx's summons (endgame::oryx1). `elapsed` runs from landing.
+/// Oryx's summons (endgame::oryx1). `elapsed` runs from landing. Release 7.0 server data (early 2013), dungeons/oryxChamber.xml, unless
+/// a line cites footage.
 pub(crate) fn oryx1_summon_schedule(kind: u16, elapsed: u64) -> Schedule {
-    use crate::endgame::oryx1::lifetime;
-    let fan = Attack::fan;
+    use crate::endgame::oryx1::{GUARDIAN_KAMIKAZE_MS, GUARDIAN_SHIELDING, lifetime};
+    let (fan, auto) = (Attack::fan, Attack::auto);
     let end = lifetime(kind).saturating_sub(100);
+    // Explode: a full ring starting at 0°.
     let burst = |projectile: u8, count: usize| {
-        fan(projectile, count, 360. / count as f32, 1, 0.)
+        Attack::ring(projectile, count, 1, 0.)
             .fixed(0.)
             .delay(end)
             .once()
             .enabled(elapsed <= end + 100)
     };
+    let window = |attack: Attack, from: u64, to: u64| {
+        attack.delay(from).enabled((from..to).contains(&elapsed))
+    };
     let attacks = match kind {
-        // Assassin Swipe ×3 and Assassin Slash ×4 (Japanese wiki, ≤2012-07-22); "fans of white swipes" in footage. Cadence unmeasured.
-        0x1741 => vec![fan(0, 3, 15., 1000, 7.8), fan(1, 4, 20., 1500, 4.8)],
-        // Fire Bolt ×3 in a narrow fan and one Green Star, both aimed (−32 / −31 on DEF 43-44 = P1's 75); Fire Bolt every 1 s, Green Star every
-        // 1.2 s (Japanese wiki, ≤2012-10-19).
-        0x1749 => vec![fan(0, 3, 12., 1000, 9.1), fan(1, 1, 0., 1200, 9.6)],
+        // Assassin of Oryx ChaseAttack (World::assassin_schedule runs the full state machine).
+        0x1741 => assassin_schedule(crate::endgame::oryx1::AssassinMode::Chase, false),
+        // Minion of Oryx: 3 Fire Bolts 12° apart every 0.8 s; one aimed Green Star every 1.2 s (−32 / −31 on DEF 43-44 = P1's 75; Japanese
+        // wiki, ≤2012-10-19).
+        0x1749 => vec![fan(0, 3, 12., 800, 8.), fan(1, 1, 0., 1_200, 9.6)],
         // Ring Elements pulse together every 0.84 s (22 intervals), each a ring reaching ≈1.9 tiles; 12 per ring per the Japanese wiki.
         0x1748 => vec![fan(0, 12, 30., 840, 0.).fixed(0.)],
-        // Rings of 10 Violet Missiles (two bursts counted) every ≈0.6-0.7 s while an orb is in view (ZdjeB9t-n5w t=99.8-113.7).
-        0x1747 => vec![fan(0, 10, 36., 650, 0.).fixed(0.)],
-        // Artifact flames fly outward from Oryx, not at players (61 % within 30° of radial; Zdje t=6.65-10.5); World points them outward.
-        // On despawn the near ones burst ≈8-12 white balls (Zdje t=26.6-27.8); the far ones just vanish (Japanese wiki). Cadence unmeasured.
-        0x174a..=0x174d => vec![fan(0, 1, 0., 750, 0.), burst(1, 8)],
-        0x174e => vec![fan(0, 3, 10., 1000, 0.)],
-        // White Planet Blast rings (10 per the Japanese wiki; 10-16 seen), then a burst of White Orbs when the phase ends (8-10 seen, LOW).
-        0x1743 => vec![fan(0, 10, 36., 1000, 0.).fixed(0.), burst(1, 10)],
-        // Black Planets: rings of 10 Planet Shots 36° apart (ZdjeB9t-n5w t=230.3), White Orbs at the end (Japanese wiki).
-        0x1746 => vec![fan(0, 10, 36., 1000, 0.).fixed(0.), burst(1, 10)],
+        // Anti-Spectator: 10 Violet Missiles at 0° from 1.5 s and 10 at 18° from 1.85 s, each every 0.7 s.
+        0x1747 => vec![
+            auto(0, 10, 36., 0., 700).delay(1_500),
+            auto(0, 10, 36., 18., 700).delay(1_850),
+        ],
+        // Guardian Element n: after a 2 s Setup one White Flame every 0.6 s at its own compass direction (0°/90°/180°/270°, turned 45° in
+        // Attacking2), 5-flame rings 72° apart every 1.2 s while shielding, and 8 wavy White Bullets when it explodes.
+        0x174a..=0x174d => {
+            let base = f32::from(kind - 0x174a) * 90.;
+            let [(s1, e1), (s2, e2)] = GUARDIAN_SHIELDING;
+            vec![
+                window(auto(0, 1, 0., base, 600), 2_000, s1),
+                window(auto(0, 5, 72., 90., 1_200), s1, e1),
+                window(auto(0, 1, 0., base + 45., 600), e1, s2),
+                window(auto(0, 5, 72., 90., 1_200), s2, e2),
+                window(auto(0, 1, 0., base, 600), e2, GUARDIAN_KAMIKAZE_MS),
+                burst(1, 8),
+            ]
+        }
+        // Outer Guardian Element: 3 White Flames at a player within 3 tiles every 1.2 s (default 9° spread, predictive 0.45).
+        0x174e => vec![fan(0, 3, 9., 1_200, 3.).chance(0.45)],
+        // White Planet Blast rings of 10 every 1 s (10-16 seen), then 8 White Orbs at 19 s.
+        0x1743 => vec![auto(0, 10, 36., 0., 1_000), burst(1, 8)],
+        // Black Planets: Planet Shot rings of 10 every 0.8 s from 1.85 s (10 seen at ZdjeB9t-n5w t=230.3); 8 White Orbs at 21 s.
+        0x1746 => vec![auto(0, 10, 36., 0., 800).delay(1_850), burst(1, 8)],
         // Black Moons: three Dazing Moon Shots at the player (Japanese wiki; Dazed labels in footage).
-        0x1745 => vec![fan(0, 3, 12., 1000, 4.5)],
-        // Chase Elements: a Quiet disc every ≈0.73 s (10 per the Japanese wiki) and Quiet bullets on the diagonals toward their neighbours.
+        0x1745 => vec![fan(0, 3, 12., 1_000, 4.5)],
+        // Chase Elements: a Quiet disc every ≈0.73 s (10 per the Japanese wiki) and 4 Quiet White Bullets along the axes every 2.4 s.
         0x1744 => vec![
             fan(0, 10, 36., 750, 0.).fixed(0.),
-            fan(1, 4, 90., 1500, 0.).fixed(45f32.to_radians()),
+            auto(1, 4, 90., 0., 2_400),
         ],
         _ => vec![],
     };
@@ -1166,5 +1318,47 @@ pub(crate) fn oryx1_summon_schedule(kind: u16, elapsed: u64) -> Schedule {
         state: 0,
         age: elapsed,
         attacks,
+    }
+}
+/// FinalShowdown on AllIn's Order: White Planets explode into 6 White Orbs, Black Planets into 8, Chase Elements into 4 White Bullets,
+/// 0.2 s after the order. `age` runs from the order.
+pub(crate) fn oryx1_final_schedule(kind: u16, age: u64) -> Schedule {
+    let count = match kind {
+        0x1743 => 6,
+        0x1746 => 8,
+        0x1744 => 4,
+        _ => 0,
+    };
+    Schedule {
+        state: 1,
+        age,
+        attacks: if count == 0 {
+            vec![]
+        } else {
+            vec![Attack::ring(1, count, 1, 0.).fixed(0.).delay(200).once()]
+        },
+    }
+}
+/// Assassin of Oryx by mode: OrbitOryx fires 4 Assassin Slashes 90° apart (a cross around the aim, range 9) every 1 s; ChaseAttack 3
+/// Assassin Swipes 20° apart (range 6, predictive 0.75) every 1 s and the cross every 3.2 s from 0.4 s; in FinalShowdown the swipes reach
+/// 7 and the orbit adds swipes every 3.2 s.
+pub(crate) fn assassin_schedule(
+    mode: crate::endgame::oryx1::AssassinMode,
+    last: bool,
+) -> Vec<Attack> {
+    use crate::endgame::oryx1::AssassinMode;
+    let fan = Attack::fan;
+    let swipe = if last { 7. } else { 6. };
+    match mode {
+        AssassinMode::Charge => vec![],
+        AssassinMode::Orbit if last => vec![
+            fan(1, 4, 90., 1_000, 9.),
+            fan(0, 3, 20., 3_200, 7.).chance(0.75),
+        ],
+        AssassinMode::Orbit => vec![fan(1, 4, 90., 1_000, 9.)],
+        AssassinMode::Chase => vec![
+            fan(0, 3, 20., 1_000, swipe).chance(0.75),
+            fan(1, 4, 90., 3_200, 9.).delay(400),
+        ],
     }
 }
