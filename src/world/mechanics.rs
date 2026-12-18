@@ -202,6 +202,7 @@ impl World {
         self.summon_count()
             + self.named_births.len()
             + self.manor_births.len()
+            + self.trench_births.len()
             + self.abyss_pending_count()
     }
 
@@ -603,6 +604,7 @@ impl World {
         self.fauna_birth_step();
         self.named_birth_step();
         self.manor_birth_step();
+        self.trench_birth_step();
         let due = |e: &Entity| {
             e.expires.is_some_and(|deadline| deadline <= self.now)
                 || (!matches!(
@@ -639,7 +641,7 @@ impl World {
                 }
             } else if matches!(
                 self.entities[&id].kind,
-                0x91a | 0xd50 | crate::dungeon::manor::CREATURE
+                0x91a | 0xd50 | crate::dungeon::manor::CREATURE | crate::dungeon::trench::BEAST
             ) && self.entities[&id]
                 .expires
                 .is_some_and(|deadline| deadline <= self.now)

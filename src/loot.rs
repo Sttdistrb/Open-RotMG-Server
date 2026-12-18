@@ -347,15 +347,27 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.05, Item(0xc18)),
             (0.05, Item(0xc13)),
         ],
+        // No Coral Juice: the 2012 drop lists omit it (https://web.archive.org/web/20120421064940id_/http://forums.wildshadow.com:80/wiki/realm-mad-god/thessal-mermaid-goddess)
+        // and the Release 7.0 server data (early 2013) gives it only to Coral Gifts.
         crate::dungeon::trench::THESSAL => &[
-            (0.3, Item(0xc12)),
             (0.0045, Item(0xc10)),
             (0.04, Item(0xc1c)),
             (0.015, Item(0x722)),
             (0.04, Item(0xc18)),
             (0.041, Item(0xc13)),
         ],
-        0xd63..=0xd65 | 0x1700..=0x1704 | 0x1707..=0x170e => &[],
+        // Release 7.0 server data (early 2013): Trench minions roll a tier-1 potion, a public brown bag; Health and Magic
+        // are split evenly (estimate). No minion bag shows in about 200 s of 2012 runs (czYguQ9HzTc, WFcQwMhz9SE),
+        // which fits these rates.
+        crate::dungeon::trench::FISHMAN_WARRIOR => &[(0.002, Item(0xa22)), (0.002, Item(0xa23))],
+        crate::dungeon::trench::FISHMAN
+        | crate::dungeon::trench::SEA_HORSE
+        | crate::dungeon::trench::BEAST => &[(0.001, Item(0xa22)), (0.001, Item(0xa23))],
+        crate::dungeon::trench::SEA_MARE
+        | crate::dungeon::trench::SQUID
+        | crate::dungeon::trench::SLURP_HOME
+        | crate::dungeon::trench::SLURP => &[(0.0005, Item(0xa22)), (0.0005, Item(0xa23))],
+        0xd63..=0xd65 | 0x1701..=0x1704 | 0x170b => &[],
         0x623 => &[
             (0.1, Tier(3, WEAPONS)),
             (0.05, Tier(4, WEAPONS)),
