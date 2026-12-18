@@ -863,11 +863,21 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.005, Tier(4, RINGS)),
             (0.02, Tier(4, ABILITIES)),
         ],
-        0x223..=0x229 => &[
+        // Grate snakes drop nothing ("No drops"), and each bigger snake has its own list; Release 7.0 server data (early 2013) has
+        // the same lists. Rates keep the earlier Snake Oil .1 and .05 per item (that data rolls .02 each, owner-only):
+        // https://web.archive.org/web/20120508063131/http://forums.wildshadow.com/wiki/realm-mad-god/pit-snakes
+        // https://web.archive.org/web/20120519021656/http://forums.wildshadow.com/wiki/realm-mad-god/pythons-snake-pit
+        0x223 | 0x224 => &[],
+        0x225 => &[(0.1, Item(0xa3f)), (0.05, Item(0xa1c)), (0.05, Item(0xa2f))],
+        0x226 => &[(0.1, Item(0xa3f)), (0.05, Item(0xa0d)), (0.05, Item(0xa37))],
+        0x227 => &[(0.1, Item(0xa3f)), (0.05, Item(0xa26)), (0.05, Item(0xa36))],
+        0x228 => &[
             (0.1, Item(0xa3f)),
-            (0.05, Tier(3, RINGS)),
-            (0.05, Tier(6, WEAPONS)),
+            (0.05, Item(0xa3c)),
+            (0.05, Item(0xa9d)),
+            (0.05, Item(0xa3d)),
         ],
+        0x229 => &[(0.1, Item(0xa3f)), (0.05, Item(0xa29)), (0.05, Item(0xa2c))],
         // https://web.archive.org/web/20120127132732/http://forums.wildshadow.com/wiki/realm-mad-god/sprites
         // Keep existing unlisted candidates; absence from the wiki is not disproof.
         0xd00 => &[(0.02, Tier(5, WEAPONS)), (0.05, Item(0xa23))],
@@ -2037,6 +2047,54 @@ mod lab_loot_tests {
         let content = content();
         for kind in ROSTER {
             validate(&content, *kind).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod snake_loot_tests {
+    use super::*;
+
+    #[test]
+    fn grate_snakes_drop_nothing_and_bigger_snakes_keep_their_2012_lists() {
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        let every_roll = || rand::rngs::mock::StepRng::new(0, 0);
+        for kind in [0x223, 0x224] {
+            assert!(table(kind).is_empty(), "{kind:#x}");
+            assert!(rewards(&content, kind, &mut every_roll()).is_empty());
+            validate(&content, kind).unwrap();
+        }
+        for (kind, items) in [
+            (0x225, &[0xa1c, 0xa2f][..]),
+            (0x226, &[0xa0d, 0xa37]),
+            (0x227, &[0xa26, 0xa36]),
+            (0x228, &[0xa3c, 0xa9d, 0xa3d]),
+            (0x229, &[0xa29, 0xa2c]),
+        ] {
+            let picks: Vec<_> = table(kind)
+                .iter()
+                .map(|(chance, pick)| match pick {
+                    Pick::Item(item) => (*chance, *item),
+                    Pick::Tier(..) => panic!("{kind:#x} rolls a generic tier"),
+                })
+                .collect();
+            assert_eq!(picks[0], (0.1, 0xa3f), "{kind:#x} Snake Oil first");
+            assert_eq!(
+                picks[1..].iter().map(|&(_, item)| item).collect::<Vec<_>>(),
+                items,
+                "{kind:#x}"
+            );
+            assert!(picks[1..].iter().all(|&(chance, _)| chance == 0.05));
+            validate(&content, kind).unwrap();
+        }
+    }
+
+    #[test]
+    fn ghost_kings_and_liches_open_snake_pits() {
+        assert_eq!(crate::dungeon::portal_drop(0x92d), Some((0x718, 0.05)));
+        assert_eq!(crate::dungeon::portal_drop(0x91c), Some((0x718, 0.17)));
+        for kind in [0x640, 0x645, 0x646, 0x649, 0x650] {
+            assert_eq!(crate::dungeon::portal_drop(kind), Some((0x718, 0.17)));
         }
     }
 }

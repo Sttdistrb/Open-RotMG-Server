@@ -523,31 +523,41 @@ pub(crate) fn schedule(kind: u16, hp: i32, elapsed: u64) -> Option<Schedule> {
             }
         }
         0x906 | 0x907 if hp < 400 => vec![ring(0, 8, 50, 0.).fixed(0.)],
+        // Release 7.0 server data (early 2013): spit 3 x 33 degrees every 1 s, a fixed six-way spinner ring every 3 s, and below
+        // 60 % HP three ball spinners 120 degrees apart every 3 s, all to 20 tiles.
         crate::dungeon::snake::GUARD => {
             state = u64::from(hp < crate::dungeon::snake::GUARD_RAGE_HP);
             vec![
-                fan(0, 3, 25., 1000, 25.),
-                fan(1, 6, 60., 1000, 10.),
-                fan(2, 3, 120., 2000, 15.).enabled(state == 1),
+                fan(0, 3, 33., 1000, 20.),
+                fan(1, 6, 60., 3000, 20.).fixed(0.),
+                fan(2, 3, 120., 3000, 20.).enabled(state == 1),
             ]
         }
-        crate::dungeon::snake::DART => vec![fan(0, 1, 0., 2000, 25.)],
+        // Darts fire every 3 s once the button is down (Release 7.0 server data, early 2013).
+        crate::dungeon::snake::DART => vec![fan(0, 1, 0., 3000, 25.)],
         crate::dungeon::snake::BUTTON | crate::dungeon::snake::SPAWNER => vec![],
+        // Release 7.0 server data (early 2013) at its default 8-tile range. Daggers every 0.7 s: two blades 80 degrees apart and
+        // four 90 degrees apart, so pairs fly down the diagonals either side of the player and single blades behind her, as in
+        // https://www.youtube.com/watch?v=8ywHK3x9Eew (2012-08-22) t=686.8-687.9. The 2012 wiki adds "a single, less rapid shot
+        // aimed at the player" (cadence is an estimate): https://web.archive.org/web/20120613202714/http://forums.wildshadow.com/wiki/realm-mad-god/stheno-snake-queen
+        // Snakes: three blades 90 degrees apart every 0.8 s from 0.5 s, for the 12 s she summons. Rings: six White Bullets 60
+        // degrees apart, the player between two, every 0.4 s (2.5 tiles apart at 6.2 tiles/s in the footage, t=678.2-678.5),
+        // and a 2.7-tile bomb every 1 s.
         0x917 => {
             (state, age) = crate::dungeon::snake::phase(elapsed);
             match state % 3 {
                 0 => vec![
-                    fan(0, 2, 10., 1000, 10.).offset(45.),
-                    fan(0, 1, 0., 1000, 10.).offset(135.),
-                    fan(0, 1, 0., 1000, 10.).offset(225.),
-                    fan(0, 2, 10., 1000, 10.).offset(315.),
+                    fan(0, 2, 80., 700, 8.).chance(0.15),
+                    fan(0, 4, 90., 700, 8.).chance(0.15),
+                    fan(0, 1, 0., 1000, 8.),
                 ],
                 1 => vec![
-                    fan(0, 1, 0., 1000, 10.).enabled(age < 16000),
-                    fan(0, 1, 0., 1000, 10.).offset(90.).enabled(age < 16000),
-                    fan(0, 1, 0., 1000, 10.).offset(270.).enabled(age < 16000),
+                    fan(0, 3, 90., 800, 8.)
+                        .chance(0.05)
+                        .delay(500)
+                        .enabled(age < crate::dungeon::snake::SWARM_MS),
                 ],
-                _ => vec![ring(1, 6, 500, 10.), Attack::grenade(2.5, 100, 1000, 10.)],
+                _ => vec![fan(1, 6, 60., 400, 8.), Attack::grenade(2.7, 100, 1000, 8.)],
             }
         }
         0xd06 => {

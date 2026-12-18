@@ -309,22 +309,44 @@ pub fn profile(kind: u16) -> Option<Profile> {
         0x6d8 => (chase(5.), 8., 300, 15.),
         0x905 => (Wander, 2., 1000, 15.),
         0x906 | 0x907 => (Wander, 4., 800, 15.),
-        0x223 | 0x224 => (Wander, 8., 1000, 10.),
-        0x225 | 0x227 => (chase(1.), 10., 1000, 10.),
-        0x226 => (Wander, 5., 1000, 10.),
-        0x228 => (chase(5.), 10., 1000, 10.),
-        0x229 => (chase(5.), 10., 300, 10.),
+        // Release 7.0 server data (early 2013) speeds are 5 tiles/s per XML unit (wander 0.8 / 0.9 / 0.5 and follow 1.0, the
+        // 2012 wiki's "8", "9", "5" and "10"), stored here at 1.5x for the engine: https://web.archive.org/web/20120508063131/http://forums.wildshadow.com/wiki/realm-mad-god/pit-snakes
+        0x223 => (Wander, 0.8 * 5. * 1.5, 1000, 10.),
+        0x224 => (Wander, 0.9 * 5. * 1.5, 1000, 10.),
+        // The Fire Python wanders and charges every 2 s ("Charge Cooldown: 2s"), firing only within 3 tiles ("Max Range Fired: 3");
+        // the charge runs at the engine default 3 (15 tiles/s) from up to 20 tiles: https://web.archive.org/web/20120519021656/http://forums.wildshadow.com/wiki/realm-mad-god/pythons-snake-pit
+        0x225 => (
+            Charge {
+                sight: 20.,
+                cooldown: 2000,
+                delay: 0,
+                stop: 0.1,
+                idle: 0.4 * 5. * 1.5,
+            },
+            3. * 5. * 1.5,
+            1000,
+            3.,
+        ),
+        // Brown: "Cooldown: 0.3s"; Yellow: "Chase Range: 1", "Max Range Fired: 3".
+        0x226 => (Wander, 0.5 * 5. * 1.5, 300, 10.),
+        0x227 => (chase(1.), 5. * 1.5, 1000, 3.),
+        0x228 => (chase(5.), 5. * 1.5, 1000, 10.),
+        0x229 => (chase(5.), 5. * 1.5, 300, 10.),
         0x917 => (Stationary, 0., 500, 15.),
+        // Guardians jab once every 3 s (a 2.2 s circle then a 0.8 s jab firing at 0.7 s) at the default 8-tile range (Release
+        // 7.0 server data, early 2013).
         0x918 => (
             Orbit {
                 anchor: Anchor::Parent,
                 radius: crate::dungeon::snake::PET_RADIUS,
             },
             crate::dungeon::snake::pet_speed(),
-            1000,
-            25.,
+            3000,
+            8.,
         ),
         // Protect approaches to one tile, then yields to Wander until two tiles away: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/logic/db/BehaviorDb.SnakePit.cs#L279-L287
+        // The swarm hovers by Stheno in 2012 footage (https://www.youtube.com/watch?v=8ywHK3x9Eew (2012-08-22) t=690.5-704);
+        // it shoots every 0.85 s at the default 8-tile range (Release 7.0 server data, early 2013).
         0x919 => (
             Follow {
                 sight: 10.,
@@ -334,8 +356,8 @@ pub fn profile(kind: u16) -> Option<Profile> {
                 cooldown: 0,
             },
             nr_speed(0.3),
-            1000,
-            20.,
+            850,
+            8.,
         ),
         0xd06 => (Wander, 3., 400, 12.),
         0xd07..=0xd0a => (Stationary, 0., 300, 100.),
@@ -550,8 +572,9 @@ pub fn phased_attacks(kind: u16, hp: i32, heading: f32, elapsed: u64) -> Vec<(u8
         0x905 => vec![(0, heading)],
         0x906 | 0x907 => spread(0, 3, 20., heading),
         0x659 => spread(0, 7, 25., heading),
-        0x228 | 0xd95 | 0xd98 | 0xd9e | 0xd9f => spread(0, 3, 6., heading),
-        0x225 => spread(0, 3, 6., heading),
+        0xd95 | 0xd98 | 0xd9e | 0xd9f => spread(0, 3, 6., heading),
+        // Three shots at the engine's default 9-degree step (Release 7.0 server data, early 2013).
+        0x225 | 0x228 => spread(0, 3, 9., heading),
         0xda2 | 0xda3 => ring(0, 12, heading),
         kind if crate::quest::ROSTER.contains(&kind) => vec![],
         _ => panic!("attack requested without an explicit encounter profile"),

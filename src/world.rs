@@ -6472,8 +6472,12 @@ impl World {
                         "Manor completion requires one authored arena marker"
                     );
                     sites[0]
-                } else if defeated.kind == crate::dungeon::spider::BOSS {
+                } else if matches!(
+                    defeated.kind,
+                    crate::dungeon::spider::BOSS | crate::dungeon::snake::BOSS
+                ) {
                     // The Realm Portal appears at the arena centre (Build 122.3, 2012-03-31; 2 videos), not where she wandered to.
+                    // Stheno's portal rose by her bag near the centre: https://www.youtube.com/watch?v=8ywHK3x9Eew (2012-08-22) t=842.8
                     defeated.home
                 } else {
                     defeated.pos
@@ -7480,6 +7484,14 @@ impl World {
                     e.goal = None;
                     e.last_step = Pos { x: 0., y: 0. };
                     tracing::debug!(entity=id,%error,"NPC movement blocked; retargeting");
+                }
+                // A blocked guardian turns back round its ring, as Orbit does in Release 7.0 server data (early 2013).
+                if kind == crate::dungeon::snake::PET
+                    && distance > 0.
+                    && self.entities[&id].pos.distance(pos) < distance * 0.5
+                    && let Some(orbit) = self.entities.get_mut(&id).unwrap().orbit.as_mut()
+                {
+                    orbit.direction = -orbit.direction;
                 }
                 if !hero_continue || invocation == 1 {
                     break;

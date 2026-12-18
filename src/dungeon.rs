@@ -97,6 +97,11 @@ pub fn portal_drop(enemy: u16) -> Option<(u16, f64)> {
         0x62c | 0x637 => Some((0x719, 0.1)),
         // Classic sources are these five leaders, not their followers: https://wikiwiki.jp/rmd/Snake%20Pit
         0x640 | 0x645 | 0x646 | 0x649 | 0x650 => Some((0x718, 0.17)),
+        // 2012 pages also list Ghost Kings ("Snake Pit (5%)") and Liches; the Lich rate is unstated and takes the leaders' 17 %:
+        // https://web.archive.org/web/20120519002828/http://forums.wildshadow.com/wiki/realm-mad-god/ghost-king
+        // https://web.archive.org/web/20120527142351/http://forums.wildshadow.com/wiki/realm-mad-god/snake-pit
+        0x92d => Some((0x718, 0.05)),
+        0x91c => Some((0x718, 0.17)),
         0x653 => Some((0x70c, 0.25)),
         0x659 => Some((0x71a, 0.17)),
         // 10% is project balance, not an authenticated 123.5.1 rate: https://github.com/OpenRotMG/Open-RotMG-Server/issues/1069

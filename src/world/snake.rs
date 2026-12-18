@@ -1,6 +1,11 @@
 use super::*;
 use crate::condition;
-use crate::dungeon::snake::{BOSS, BUTTON, DART, GUARD, PET, SPAWNER, SWARM, phase, shield};
+use crate::dungeon::snake::{
+    BOSS, BUTTON, DART, GUARD, PET, SPAWNER, SWARM, SWARM_MS, phase, shield,
+};
+
+pub(super) const SWARM_CAP: usize = 6;
+pub(super) const SWARM_LIFE_MS: u64 = 6000;
 
 impl World {
     pub(super) fn snake_mechanics(&mut self, id: i32, elapsed: u64) -> Result<()> {
@@ -37,22 +42,26 @@ impl World {
                 });
             }
         }
-        if stage % 3 != 1 || age >= 16000 {
-            let children: Vec<_> = self
-                .actors()
-                .filter(|e| e.parent == Some(id) && e.kind == SWARM)
-                .map(|e| e.id)
-                .collect();
-            for child in children {
-                self.remove_entity(child);
-            }
-        } else if self.now >= self.entities[&id].next_aux {
+        // One snake every 0.4 s up to six while summoning; each decays after 6 s (Release 7.0 server data, early 2013).
+        if stage % 3 == 1 && age < SWARM_MS && self.now >= self.entities[&id].next_aux {
             let count = self
                 .actors()
                 .filter(|e| e.parent == Some(id) && e.kind == SWARM)
                 .count();
-            self.spawn_children(id, SWARM, (count + 1).min(8), 2.5)?;
-            self.entities.get_mut(&id).unwrap().next_aux = self.now + 750;
+            self.spawn_children(id, SWARM, (count + 1).min(SWARM_CAP), 2.5)?;
+            let fresh: Vec<_> = self
+                .summoned_children(id, SWARM)
+                .filter(|e| e.expires.is_none())
+                .map(|e| e.id)
+                .collect();
+            for child in fresh {
+                self.entities.get_mut(&child).unwrap().expires.set(
+                    Some(self.now + SWARM_LIFE_MS),
+                    child,
+                    &mut self.timed_ids,
+                );
+            }
+            self.entities.get_mut(&id).unwrap().next_aux = self.now + 400;
         }
         Ok(())
     }
