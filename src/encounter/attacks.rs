@@ -627,39 +627,16 @@ pub(crate) fn schedule(kind: u16, hp: i32, elapsed: u64) -> Option<Schedule> {
                 attacks
             }
         }
-        0xd90 => {
-            let phase = elapsed / 13000;
-            let local = elapsed % 13000;
-            state = phase * 2 + u64::from(local >= 3000);
-            if local < 3000 {
-                age = local;
-                vec![]
-            } else {
-                age = local - 3000;
-                match phase % 4 {
-                    0 => (0..5)
-                        .map(|i| {
-                            fan(0, 3, 120., 1000, 0.)
-                                .fixed((i as f32 * 24.).to_radians())
-                                .delay(i * 200)
-                        })
-                        .collect(),
-                    1 => vec![fan(4, 12, 30., 2000, 10.)],
-                    2 => vec![
-                        fan(1, 8, 45., 1000, 10.),
-                        fan(1, 8, 45., 1000, 10.).offset(22.5).delay(500),
-                        fan(2, 3, 20., 2000, 8.),
-                    ],
-                    _ => vec![fan(1, 3, 10., 1000, 8.)],
-                }
-            }
-        }
+        // Stateless callers see the opening spiral; live phases come from `septavius_schedule`.
+        crate::dungeon::undead::BOSS => return Some(septavius_schedule(0, elapsed)),
         0xd99 => vec![fan(0, 3, 20., 1000, 10.), fan(1, 1, 0., 1000, 10.)],
         0xd9a => vec![
             fan(0, 3, 20., 1000, 10.),
             fan(1, 3, 20., 2000, 10.).delay(100),
         ],
-        0xda5 | 0xda6 => vec![fan(0, 1, 0., 500, 10.), fan(0, 1, 0., 1000, 3.)],
+        // The Green Bolt is projectile 1 and the star leads its target: Release 7.0 server data (early
+        // 2013) and https://web.archive.org/web/20120425180603/http://forums.wildshadow.com/wiki/realm-mad-god/vampire-king
+        0xda5 | 0xda6 => vec![fan(0, 1, 0., 500, 9.).predict(1.), fan(1, 1, 0., 1000, 3.)],
         _ => return None,
     };
     Some(Schedule {
@@ -667,6 +644,55 @@ pub(crate) fn schedule(kind: u16, hp: i32, elapsed: u64) -> Option<Schedule> {
         age,
         attacks,
     })
+}
+
+/// Septavius's volleys `age` ms into the phase of `stage` (Release 7.0 server data, early 2013).
+/// Fixed volleys fire with nobody near; aimed ones need a player within 8 tiles.
+pub(crate) fn septavius_schedule(stage: u64, age: u64) -> Schedule {
+    use crate::dungeon::undead::Phase;
+    let fan = Attack::fan;
+    let attacks = match Phase::of(stage) {
+        // Triforce 1-8: every 0.2 s a fixed armor-piercing triple turns 15 deg; Triforce 4 and 8 add an
+        // aimed 160-damage bullet.
+        Phase::Spiral => (0..8u64)
+            .map(|i| {
+                fan(0, 3, 120., 1600, 0.)
+                    .fixed((i as f32 * 15.).to_radians())
+                    .delay(i * 200)
+            })
+            .chain([600, 1400].map(|delay| fan(4, 1, 0., 1600, 8.).delay(delay)))
+            .collect(),
+        // Four fixed 12-rings 1.5 s apart, as in 2012: 4hAXInQBD2E (2012-06-28) t=82.7-87.4.
+        Phase::Rings => vec![Attack::ring(4, 12, 1500, 0.).fixed(0.)],
+        // Pestilence 1-4 last 1.5, 1, 1.5 and 1 s: a fixed Quiet triple every 0.3 s at 0, 45, 90 and
+        // 135 deg, and on entry three Confuse stars 15 deg apart or two at right angles to the target.
+        Phase::Pestilence => [
+            (0, 1500, 0., 3, 15.),
+            (1500, 1000, 45., 2, 180.),
+            (2500, 1500, 90., 3, 15.),
+            (4000, 1000, 135., 2, 180.),
+        ]
+        .into_iter()
+        .flat_map(
+            |(start, length, angle, stars, gap): (u64, u64, f32, usize, f32)| {
+                std::iter::once(fan(2, stars, gap, 5000, 8.).delay(start)).chain(
+                    (0..length).step_by(300).map(move |volley| {
+                        fan(1, 3, 120., 5000, 0.)
+                            .fixed(angle.to_radians())
+                            .delay(start + volley)
+                    }),
+                )
+            },
+        )
+        .collect(),
+        Phase::Summon => vec![fan(5, 3, 15., 1000, 8.)],
+        Phase::Warning | Phase::Warning2 | Phase::Warning3 | Phase::Restart => vec![],
+    };
+    Schedule {
+        state: stage,
+        age,
+        attacks,
+    }
 }
 
 pub(crate) fn davy_schedule(kind: u16, stage: u64, age: u64) -> Schedule {

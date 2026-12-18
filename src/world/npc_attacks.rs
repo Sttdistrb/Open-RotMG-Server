@@ -63,6 +63,12 @@ impl World {
                 self.now - e.activated.context("Tutorial attack clock missing")?,
             )));
         }
+        if e.kind == crate::dungeon::undead::BOSS {
+            return Ok(Some(attacks::septavius_schedule(
+                e.stage.context("Septavius phase missing")?,
+                self.now - e.activated.context("Septavius phase clock missing")?,
+            )));
+        }
         if e.kind == crate::dungeon::snake::DART {
             let active = if let Some(owner) = *e.parent {
                 ensure!(

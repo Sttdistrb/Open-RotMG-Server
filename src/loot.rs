@@ -488,6 +488,11 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.03, Item(0xa23)),
         ],
         0x7f01 => &[(0.03, Item(0xa22)), (0.02, Item(0xa23))],
+        // Release 7.0 server data (early 2013): Lair bats drop a Health or Magic Potion at 2%, spectres a
+        // tier-4 ability at 5% (the 2012 pages list "Tier 1 Potion" and "Tier 4 Ability"):
+        // https://web.archive.org/web/20120521184905/http://forums.wildshadow.com/wiki/realm-mad-god/brown-bat
+        0xda0 | 0xda1 => &[(0.01, Item(0xa22)), (0.01, Item(0xa23))],
+        0xda7..=0xda9 => &[(0.05, Tier(4, ABILITIES))],
         // Behavior coverage alone does not establish new drop probabilities.
         kind if crate::encounter::fauna::ROSTER.contains(&kind)
             || crate::encounter::landmarks::ROSTER.contains(&kind) =>
@@ -739,7 +744,8 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
         | crate::dungeon::snake::BUTTON
         | crate::dungeon::snake::SPAWNER
         | crate::dungeon::snake::DART => &[],
-        0xdaa..=0xdaf => &[(0.25, Item(0xa22)), (0.25, Item(0xa23))],
+        // Release 7.0 server data (early 2013): every Lair ghost drops a Health or Magic Potion at 10%.
+        0xdaa..=0xdb2 => &[(0.05, Item(0xa22)), (0.05, Item(0xa23))],
         0x605 | 0x606 => &[(0.04, Item(0xa22))],
         0x607 => &[(0.03, Item(0xa23))],
         0x615 => &[(0.04, Item(0xa22)), (0.03, Item(0xa23))],
@@ -748,15 +754,9 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
         0x64a..=0x64d | 0x64f => &[(0.03, Item(0xa22))],
         0x60a | 0x60c => &[(0.03, Item(0xa23))],
         0x61d | 0x63c | 0x63f | 0x642..=0x644 => &[(0.05, Item(0xa22)), (0.03, Item(0xa23))],
-        0x616
-        | 0x63a
-        | 0xd91..=0xd94
-        | 0xd96
-        | 0xd97
-        | 0xd9d
-        | 0xd9f
-        | 0xda4..=0xda6
-        | 0xdb0..=0xdb2 => &[(0.05, Item(0xa22)), (0.03, Item(0xa23))],
+        0x616 | 0x63a | 0xd91..=0xd94 | 0xd96 | 0xd97 | 0xd9d | 0xd9f | 0xda5 => {
+            &[(0.05, Item(0xa22)), (0.03, Item(0xa23))]
+        }
         0x60d => &[
             (0.30, Tier(3, WEAPONS)),
             (0.30, Tier(3, ARMOR)),
@@ -893,13 +893,58 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.03, Item(0xa22)),
             (0.02, Item(0xa4d)),
         ],
-        0xd95 | 0xd98..=0xd9a => &[
-            (0.2, Tier(5, ARMOR)),
-            (0.2, Tier(6, WEAPONS)),
-            (0.1, Tier(7, WEAPONS)),
-            (0.1, Tier(6, ARMOR)),
+        // Release 7.0 server data (early 2013), each line rolled on its own; the 2012 pages list the same
+        // tiers (wiki armor tiers are one lower): https://web.archive.org/web/20120324202035/http://forums.wildshadow.com/wiki/realm-mad-god/construct-giant
+        0xd95 => &[
+            (0.04, Tier(6, WEAPONS)),
+            (0.02, Tier(7, WEAPONS)),
+            (0.01, Tier(8, WEAPONS)),
+            (0.04, Tier(6, ARMOR)),
+            (0.02, Tier(7, ARMOR)),
+            (0.01, Tier(8, ARMOR)),
+            (0.025, Tier(3, RINGS)),
             (0.1, Tier(3, ABILITIES)),
-            (0.1, Tier(3, RINGS)),
+        ],
+        0xd98 => &[
+            (0.04, Tier(6, WEAPONS)),
+            (0.02, Tier(7, WEAPONS)),
+            (0.01, Tier(8, WEAPONS)),
+            (0.04, Tier(6, ARMOR)),
+            (0.02, Tier(7, ARMOR)),
+            (0.01, Tier(8, ARMOR)),
+            (0.025, Tier(3, RINGS)),
+            (0.075, Tier(3, ABILITIES)),
+        ],
+        0xd99 | 0xd9a => &[
+            (0.04, Tier(6, WEAPONS)),
+            (0.02, Tier(7, WEAPONS)),
+            (0.01, Tier(8, WEAPONS)),
+            (0.04, Tier(6, ARMOR)),
+            (0.02, Tier(7, ARMOR)),
+            (0.01, Tier(8, ARMOR)),
+            (0.025, Tier(3, RINGS)),
+            (0.07, Tier(3, ABILITIES)),
+            (0.005, Item(0xaa9)),
+        ],
+        0xda4 => &[
+            (0.04, Tier(6, WEAPONS)),
+            (0.02, Tier(7, WEAPONS)),
+            (0.01, Tier(8, WEAPONS)),
+            (0.04, Tier(6, ARMOR)),
+            (0.02, Tier(7, ARMOR)),
+            (0.01, Tier(8, ARMOR)),
+            (0.025, Tier(3, RINGS)),
+            (0.05, Tier(3, ABILITIES)),
+        ],
+        0xda6 => &[
+            (0.04, Tier(6, WEAPONS)),
+            (0.02, Tier(7, WEAPONS)),
+            (0.01, Tier(8, WEAPONS)),
+            (0.04, Tier(6, ARMOR)),
+            (0.02, Tier(7, ARMOR)),
+            (0.01, Tier(8, ARMOR)),
+            (0.025, Tier(3, RINGS)),
+            (0.07, Tier(3, ABILITIES)),
         ],
         // https://web.archive.org/web/20120118035706/http://forums.wildshadow.com/wiki/realm-mad-god/stheno-snake-queen
         0x917 => &[
@@ -941,12 +986,12 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
             (0.05, Item(0xa20)),
         ],
         // https://web.archive.org/web/20120114021352/http://forums.wildshadow.com/wiki/realm-mad-god/septavius-ghost-god
+        // Neither that page, the 2012-06-10 one nor Release 7.0 server data (early 2013) has a tier-8 weapon.
         0xd90 => &[
             (1., Item(0xa35)),
             (0.001, Item(crate::endgame::INCANTATION)),
             (0.01, Item(0xc02)),
             (0.4, Tier(7, WEAPONS)),
-            (0.2, Tier(8, WEAPONS)),
             (0.4, Tier(3, ABILITIES)),
             (0.15, Tier(4, ABILITIES)),
             (0.05, Tier(5, ABILITIES)),
@@ -1162,12 +1207,17 @@ fn roll_table(content: &Content, picks: &[(f64, Pick)], rng: &mut impl Rng) -> O
 pub(crate) fn period_boss(kind: u16) -> bool {
     matches!(kind, 0xd56 | 0xd59 | 0xd60)
 }
+/// Undead Lair minions whose soulbound equipment lines each roll on their own.
+fn lair_equipment(kind: u16) -> bool {
+    matches!(kind, 0xd95 | 0xd98..=0xd9a | 0xda4 | 0xda6 | 0xda7..=0xda9)
+}
 fn independent(kind: u16) -> bool {
     period_dungeon(kind)
         || period_surface(kind)
         || crate::encounter::tutorial::ROSTER.contains(&kind)
         || kind == crate::dungeon::tomb::TREASURE
         || lab_minion(kind)
+        || lair_equipment(kind)
         || crate::quest::final_root(kind)
         || matches!(kind, crate::dungeon::trench::HERMIT | 0xd50 | 0xd52 | 0xd53)
         || matches!(kind, 0x66d..=0x672 | 0x908 | 0x90b | 0x65a..=0x65d)
@@ -1342,6 +1392,7 @@ pub fn private(kind: u16) -> bool {
             crate::dungeon::tomb::TREASURE | crate::dungeon::tomb::SARCOPHAGUS
         )
         || crate::quest::final_root(kind)
+        || lair_equipment(kind)
         || kind == crate::dungeon::davy::BOSS
         || matches!(kind, crate::dungeon::trench::HERMIT | 0xd50)
         || matches!(
@@ -1349,7 +1400,7 @@ pub fn private(kind: u16) -> bool {
             0x679..=0x67c | 0xd5a | 0xd60 | 0x1705 | crate::dungeon::trench::THESSAL
         )
         || matches!(kind, 0x649 | 0x91a | 0x6d8 | 0x905..=0x907 | 0x683..=0x686 | 0x927 | 0x640 | 0x645 | 0x646 | 0x650..=0x659
-        | 0xd05 | 0x917 | crate::dungeon::snake::GUARD | 0xd06 | 0xd90 | 0xd95 | 0xd98..=0xd9a
+        | 0xd05 | 0x917 | crate::dungeon::snake::GUARD | 0xd06 | 0xd90
         | crate::dungeon::jungle::BOSS | crate::dungeon::beach::BOSS
         | crate::dungeon::manor::BOSS | crate::dungeon::manor::COFFIN
         | crate::dungeon::abyss::MALPHAS | crate::dungeon::abyss::IDOL
@@ -2038,5 +2089,59 @@ mod lab_loot_tests {
         for kind in ROSTER {
             validate(&content, *kind).unwrap();
         }
+    }
+
+    #[test]
+    fn undead_lair_drops_follow_release_7_tables() {
+        let content = content();
+        let gear = |ability| {
+            vec![
+                (6, WEAPONS, 0.04),
+                (7, WEAPONS, 0.02),
+                (8, WEAPONS, 0.01),
+                (6, ARMOR, 0.04),
+                (7, ARMOR, 0.02),
+                (8, ARMOR, 0.01),
+                (3, RINGS, 0.025),
+                (3, ABILITIES, ability),
+            ]
+        };
+        for (kind, ability) in [
+            (0xd95, 0.1),
+            (0xd98, 0.075),
+            (0xd99, 0.07),
+            (0xd9a, 0.07),
+            (0xda4, 0.05),
+            (0xda6, 0.07),
+        ] {
+            validate(&content, kind).unwrap();
+            assert_eq!(tiers(table(kind)), gear(ability), "{kind:#x}");
+            assert!(private(kind) && independent(kind), "{kind:#x}");
+            assert_eq!(
+                unique_rate(kind, 0xaa9),
+                matches!(kind, 0xd99 | 0xd9a).then_some(0.005),
+                "{kind:#x}"
+            );
+        }
+        for kind in 0xda7..=0xda9 {
+            validate(&content, kind).unwrap();
+            assert_eq!(tiers(table(kind)), [(4, ABILITIES, 0.05)]);
+            assert!(private(kind));
+        }
+        for kind in [0xda0, 0xda1] {
+            assert_eq!(unique_rate(kind, 0xa22), Some(0.01));
+            assert!(!private(kind));
+        }
+        for kind in 0xdaa..=0xdb2 {
+            assert_eq!(unique_rate(kind, 0xa22), Some(0.05));
+            assert_eq!(unique_rate(kind, 0xa23), Some(0.05));
+        }
+        // The Vampire keeps its potions only; its King now carries equipment.
+        assert!(tiers(table(0xda5)).is_empty());
+        assert!(
+            !tiers(table(0xd90))
+                .iter()
+                .any(|(tier, slots, _)| *tier == 8 && *slots == WEAPONS)
+        );
     }
 }

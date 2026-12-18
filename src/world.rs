@@ -6923,7 +6923,9 @@ impl World {
                 0x91a => 7.,
                 crate::dungeon::spider::BOSS => crate::dungeon::spider::WAKE,
                 crate::dungeon::lab::BOSS => 12.,
-                0xd90 | 0xd7e => 8.,
+                // Release 7.0 server data (early 2013): Septavius stirs once a player is within 11 tiles.
+                crate::dungeon::undead::BOSS => 11.,
+                0xd7e => 8.,
                 0xd82 | 0xd83 => 10.,
                 0x925 => 30.,
                 crate::endgame::ORYX => 20.,
@@ -7124,6 +7126,8 @@ impl World {
                         continue;
                     }
                 }
+            } else if kind == crate::dungeon::undead::BOSS {
+                crate::dungeon::undead::Phase::of(current.stage.unwrap_or(0)).movement(elapsed)
             } else if crate::endgame::ROSTER.contains(&kind) {
                 match self.finale_movement(id, elapsed) {
                     Ok(movement) => movement,
@@ -7566,8 +7570,6 @@ impl World {
                 0x633 if elapsed % 10000 >= 5000 => 500,
                 0xd06 if elapsed % 43300 >= 32300 => 1300,
                 0xd06 if elapsed % 43300 >= 12300 => 500,
-                0xd90 if (elapsed / 13000) % 4 == 1 => 2000,
-                0xd90 if (elapsed / 13000) % 4 >= 2 => 1000,
                 _ => profile.interval,
             };
             if schedule.is_none() {

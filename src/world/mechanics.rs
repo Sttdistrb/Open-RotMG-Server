@@ -330,6 +330,9 @@ impl World {
         if matches!(kind, 0xdaa | 0xdac) {
             return Ok(());
         }
+        if kind == crate::dungeon::undead::BOSS {
+            return self.septavius_mechanics(id);
+        }
         if matches!(kind, 0x62b | 0x900..=0x902) {
             return self.midland_mechanics(id);
         }
@@ -382,13 +385,12 @@ impl World {
                         && (elapsed % 43300 - 12300) % 5000 >= 1500
             }
             0xd07..=0xd0a => true,
-            0xd90 => elapsed % 13000 < 3000,
             _ => false,
         };
         let phase_bits =
             condition::bit(condition::INVULNERABLE) | condition::bit(condition::ARMORED);
         let e = self.entities.get_mut(&id).unwrap();
-        if matches!(kind, 0xd06..=0xd0a | 0xd90) {
+        if matches!(kind, 0xd06..=0xd0a) {
             e.condition &= !phase_bits;
             if shield {
                 e.condition |= condition::bit(condition::INVULNERABLE);
@@ -426,18 +428,6 @@ impl World {
                         }
                     }
                 }
-                0xd90 if stage.is_multiple_of(4) => {
-                    for (kind, count) in [
-                        (0xdaa, 1),
-                        (0xdaf, 2),
-                        (0xdac, 1),
-                        (0xdad, 2),
-                        (0xdae, 1),
-                        (0xdab, 2),
-                    ] {
-                        self.spawn_children(id, kind, count, 2.)?;
-                    }
-                }
                 _ => {}
             }
         }
@@ -451,7 +441,10 @@ impl World {
         }
         self.entities.get_mut(&id).unwrap().next_aux = self.now
             + match kind {
-                0x173 | 0xdae => 5000,
+                0x173 => 5000,
+                // Release 7.0 server data (early 2013): the Lair Ghost Paladin heals every 10 s, as the
+                // 2012 page says: https://web.archive.org/web/20120614185148/http://forums.wildshadow.com/wiki/realm-mad-god/lair-ghost-paladin
+                0xdae => 10000,
                 0x654 => 3000,
                 _ => 1000,
             };
@@ -466,11 +459,6 @@ impl World {
             0xd06 if stage % 5 == 4 => {
                 self.spawn_children(id, 0x625, 1, 2.)?;
                 self.spawn_children(id, 0x626, 2, 3.)?;
-            }
-            0xd90 if stage % 4 == 3 && elapsed % 13000 >= 3000 => {
-                for kind in [0xdb0, 0xdb1, 0xdb2] {
-                    self.spawn_children(id, kind, 2, 2.)?;
-                }
             }
             0xdae => {
                 self.escort_anchor(id, 0xd90)?;

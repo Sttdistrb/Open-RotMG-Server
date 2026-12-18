@@ -28,6 +28,57 @@ enum Cycle {
 }
 
 impl World {
+    /// Septavius's state machine (Release 7.0 server data, early 2013): each phase ends after its
+    /// time limit or once hit points fall below its gate; `activated` marks the current phase entry.
+    pub(super) fn septavius_mechanics(&mut self, id: i32) -> Result<()> {
+        use crate::dungeon::undead::{PHASE_COUNT, Phase, SUMMONS};
+        let e = &self.entities[&id];
+        let max = f64::from(self.content.objects[&e.kind].hp);
+        let hp = f64::from(e.hp);
+        let mut stage = e.stage.unwrap_or(0);
+        let mut entered = e.activated.context("Septavius phase clock missing")?;
+        let mut changed = e.stage.is_none();
+        // A gated phase is always followed by an ungated one, so this settles within one cycle.
+        for _ in 0..PHASE_COUNT {
+            let phase = Phase::of(stage);
+            if self.now - entered < phase.length()
+                && phase.exit_below().is_none_or(|gate| hp >= gate * max)
+            {
+                break;
+            }
+            stage += 1;
+            entered = self.now;
+            changed = true;
+        }
+        let phase = Phase::of(stage);
+        let invulnerable = crate::condition::bit(crate::condition::INVULNERABLE);
+        let e = self.entities.get_mut(&id).unwrap();
+        e.stage = Some(stage);
+        e.activated = Some(entered);
+        e.condition &= !invulnerable;
+        if phase.invulnerable(self.now - entered) {
+            e.condition |= invulnerable;
+        }
+        if changed {
+            tracing::debug!(entity = id, stage, ?phase, "Septavius phase entered");
+            if let Some((period, duration)) = phase.flash() {
+                self.npc_flash(id, 0xff00ff00, period, duration);
+            }
+        }
+        if phase == Phase::Summon {
+            // Release 7.0 MakeMinions with no cooldown: each fallen ghost is replaced on the next tick.
+            for (kind, count) in SUMMONS {
+                let alive = self
+                    .summoned_children(id, kind)
+                    .filter(|e| self.actor_ids.contains(&e.id))
+                    .count();
+                if alive < count {
+                    self.spawn_children(id, kind, count, 2.)?;
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) fn lair_escort_step(
         &mut self,
         id: i32,

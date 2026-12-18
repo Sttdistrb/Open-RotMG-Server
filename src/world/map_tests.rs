@@ -3,23 +3,35 @@ use super::*;
 #[test]
 fn lair_generated_rooms_keep_coherent_families_and_reachable_enemies() {
     let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let groups = crate::dungeon::undead::GROUPS;
+    let mut seen = BTreeSet::new();
     for seed in [0, 1, 2, 3, 858, 12351, 54321, u64::MAX] {
         let map = crate::dungeon::undead::generate(&content, seed).unwrap();
-        let mut families = BTreeMap::<u8, BTreeSet<u8>>::new();
+        let mut families = BTreeMap::<u8, BTreeMap<usize, usize>>::new();
+        let mut traps = BTreeMap::<u8, usize>::new();
         for cell in &map.cells {
-            let family = match cell.object {
-                Some(0xd91..=0xd95) => 0,
-                Some(0xd96..=0xd98) => 1,
-                Some(0xd99..=0xd9a) => 2,
-                Some(0xd9b | 0xd9e) => 3,
-                Some(0xda4) => 4,
-                Some(0xda5 | 0xda6) => 5,
-                _ => continue,
+            let Some(kind) = cell.object else { continue };
+            if matches!(kind, 0xda2 | 0xda3) {
+                *traps.entry(cell.region).or_default() += 1;
+            }
+            let Some(family) = groups.iter().position(|g| g.0.contains(&kind)) else {
+                continue;
             };
-            families.entry(cell.region).or_default().insert(family);
+            *families
+                .entry(cell.region)
+                .or_default()
+                .entry(family)
+                .or_default() += 1;
         }
         assert!(families.len() >= 30);
-        assert!(families.values().all(|kinds| kinds.len() == 1));
+        for counts in families.values() {
+            // One Release 7.0 group per room, with its full count.
+            assert_eq!(counts.len(), 1);
+            let (&family, &count) = counts.iter().next().unwrap();
+            assert!((groups[family].2..=groups[family].3).contains(&count));
+            seen.insert(family);
+        }
+        assert!(traps.values().all(|count| *count <= 2));
         let (x, y) = map.spawns[0];
         let start = y as i32 * map.width + x as i32;
         let world = World::new(content.clone(), Arc::new(map)).unwrap();
@@ -51,6 +63,8 @@ fn lair_generated_rooms_keep_coherent_families_and_reachable_enemies() {
             "unreachable enemy in lair seed {seed}"
         );
     }
+    // Bats and spectres now hold rooms of their own.
+    assert_eq!(seen.len(), groups.len());
 }
 
 #[test]

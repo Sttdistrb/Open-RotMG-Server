@@ -339,27 +339,26 @@ pub fn profile(kind: u16) -> Option<Profile> {
         ),
         0xd06 => (Wander, 3., 400, 12.),
         0xd07..=0xd0a => (Stationary, 0., 300, 100.),
-        // Wandering runs alongside Septavius's attack queue: https://github.com/trapped/rotmg_svr/blob/593e490803fe0ad168ead408cacd5287d778acfe/wServer/logic/db/BehaviorDb.Undead_Lair.cs
-        0xd90 => (Wander, 0.5, 150, 12.),
+        // Septavius moves by phase (`undead::Phase::movement`); this is his opening wander.
+        0xd90 => (Wander, 3., 150, 12.),
         0xd91..=0xd93 => (chase(1.), 10., 1000, 6.),
         0xd94..=0xd98 => (chase(7.), 9., 1000, 10.),
         0xd99 | 0xd9a => (chase(7.), 8., 1000, 10.),
         0xd9b..=0xd9d => (Wander, 1., 1000, 10.),
         0xd9e | 0xd9f => (Wander, 1., 500, 10.),
-        0xda2 | 0xda3 => (Stationary, 0., 1000, 3.),
-        0xda4 => (chase(1.), 12., 1000, 10.),
+        // Release 7.0 server data (early 2013): traps explode when a player is within 5 tiles.
+        0xda2 | 0xda3 => (Stationary, 0., 1000, 5.),
+        // Release 7.0 server data (early 2013) and the 2012 page: Fire Bolts every 0.2 s within 3 tiles,
+        // chasing at 7.5 tiles/s: https://web.archive.org/web/20120429072350/http://forums.wildshadow.com/wiki/realm-mad-god/reaper
+        0xda4 => (chase(1.), 11.25, 200, 3.),
         0xda5 | 0xda6 => (chase(1.), 10., 500, 10.),
         0xdaa | 0xdac => (chase(7.), 9., 1000, 8.),
-        0xdab | 0xdad..=0xdaf | 0xdb0 | 0xdb2 => (chase(1.), 12., 1000, 10.),
-        0xdb1 => (
-            Protect {
-                anchor: Anchor::Parent,
-                distance: 6.,
-            },
-            10.,
-            1000,
-            10.,
-        ),
+        0xdab | 0xdad..=0xdaf => (chase(1.), 12., 1000, 10.),
+        // Release 7.0 server data (early 2013): Septavius's ghosts follow players at 6 tiles/s; the Mage
+        // keeps 7 tiles off and fires a Blue Bolt every 0.2 s, the blue streams of the 2012 summon phases
+        // (4hAXInQBD2E 2012-06-28 t=108-118).
+        0xdb0 | 0xdb2 => (chase(1.), 9., 1000, 3.),
+        0xdb1 => (chase(7.), 9., 200, 10.),
         kind if crate::dungeon::abyss::ROSTER.contains(&kind) => {
             return Some(crate::dungeon::abyss::profile(kind));
         }
@@ -398,7 +397,6 @@ pub fn stage(kind: u16, hp: i32, elapsed: u64) -> u64 {
                     _ => 4,
                 }
         }
-        0xd90 => elapsed / 13000,
         _ => 0,
     }
 }
@@ -552,12 +550,33 @@ pub fn phased_attacks(kind: u16, hp: i32, heading: f32, elapsed: u64) -> Vec<(u8
         0x659 => spread(0, 7, 25., heading),
         0x228 | 0xd95 | 0xd98 | 0xd9e | 0xd9f => spread(0, 3, 6., heading),
         0x225 => spread(0, 3, 6., heading),
-        0xda2 | 0xda3 => ring(0, 12, heading),
+        // Release 7.0 server data (early 2013): the round Burst Trap sprays 12 shots all around, as in
+        // 2012 (4hAXInQBD2E 2012-06-28 t=13.4); the square Blast Trap sprays 6 across 90 deg starting
+        // 45 deg left of its target, the 2012 page's "6 shots, span 90" in "one direction":
+        // https://web.archive.org/web/20120529033200/http://forums.wildshadow.com/wiki/realm-mad-god/undead-lair
+        0xda2 => ring(0, 12, heading),
+        0xda3 => (0..6)
+            .map(|i| (0, heading + (i as f32 * 15. - 45.).to_radians()))
+            .collect(),
         kind if crate::quest::ROSTER.contains(&kind) => vec![],
         _ => panic!("attack requested without an explicit encounter profile"),
     }
 }
 pub fn validate(content: &Content, kind: u16) -> Result<()> {
+    if kind == crate::dungeon::undead::BOSS {
+        for stage in 0..crate::dungeon::undead::PHASE_COUNT as u64 {
+            for age in (0..20000).step_by(50) {
+                for attack in attacks::septavius_schedule(stage, age).attacks {
+                    if let attacks::Action::Shoot { projectile, .. } = attack.action {
+                        ensure!(
+                            content.get(kind)?.projectiles.contains_key(&projectile),
+                            "missing Septavius projectile {projectile}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     if crate::dungeon::lab::ROSTER.contains(&kind) {
         return crate::dungeon::lab::validate(content, kind);
     }

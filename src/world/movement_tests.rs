@@ -256,15 +256,16 @@ fn lair_slime_children_start_on_the_defeated_parents_floor() {
 
 #[test]
 fn lair_traps_retire_after_one_volley_and_late_joins_keep_owned_escorts() {
-    for kind in [0xda2, 0xda3] {
+    for (kind, shots) in [(0xda2, 12), (0xda3, 6)] {
         let (mut world, _) = fixture(0x18, false);
         world.encounter = true;
+        // Four tiles off: inside the five-tile trigger.
         let trap = world
-            .spawn_entity(kind, Pos { x: 10.5, y: 8.5 }, vec![])
+            .spawn_entity(kind, Pos { x: 12.5, y: 8.5 }, vec![])
             .unwrap();
         world.npc_step();
         let volley = world.bullets.iter().filter(|b| b.owner == trap).count();
-        assert!(volley > 0);
+        assert_eq!(volley, shots);
         assert_eq!(*world.entities[&trap].expires, Some(world.now + 50));
         world.step();
         assert!(!world.entities.contains_key(&trap));
@@ -279,19 +280,55 @@ fn lair_traps_retire_after_one_volley_and_late_joins_keep_owned_escorts() {
         .spawn_entity(0xd90, Pos { x: 14.5, y: 8.5 }, vec![])
         .unwrap();
     world.npc_step();
-    let activated = world.entities[&boss].activated;
-    assert!(activated.is_some());
-    assert_eq!(world.actors().filter(|e| e.parent == Some(boss)).count(), 9);
-    world.now += 42000;
-    world
-        .encounter_mechanics(boss, Some(Pos { x: 8.5, y: 8.5 }), 42000)
-        .unwrap();
+    assert_eq!(world.entities[&boss].stage, Some(0));
+    assert_eq!(world.actors().filter(|e| e.parent == Some(boss)).count(), 0);
+    let shielded = |world: &World| {
+        world.entities[&boss].condition & crate::condition::bit(crate::condition::INVULNERABLE) != 0
+    };
+    // Spiral, Warning, Rings, Warning2, Pestilence and Warning3 each run out their time limit.
+    for (stage, length) in [
+        (0, 20000),
+        (1, 2000),
+        (2, 5900),
+        (3, 2000),
+        (4, 15000),
+        (5, 2000),
+    ] {
+        let entered = world.entities[&boss].activated.unwrap();
+        assert_eq!(world.entities[&boss].stage, Some(stage));
+        if stage == 2 {
+            // The rings leave him open from 2.5 to 3.5 s only.
+            world.now = entered + 3000;
+            world.septavius_mechanics(boss).unwrap();
+            assert!(!shielded(&world));
+            world.now = entered + 4000;
+            world.septavius_mechanics(boss).unwrap();
+            assert!(shielded(&world));
+        }
+        world.now = entered + length;
+        world.septavius_mechanics(boss).unwrap();
+        assert_eq!(world.entities[&boss].activated, Some(world.now));
+        if matches!(stage, 0 | 2 | 4) {
+            assert!(shielded(&world), "warning after stage {stage}");
+        }
+    }
+    assert_eq!(world.entities[&boss].stage, Some(6));
+    let count = |world: &World, kind| {
+        world
+            .actors()
+            .filter(|e| e.parent == Some(boss) && e.kind == kind)
+            .count()
+    };
+    assert_eq!(
+        crate::dungeon::undead::SUMMONS.map(|(kind, _)| count(&world, kind)),
+        [3, 2, 2]
+    );
     let escorts: Vec<_> = world
         .actors()
         .filter(|e| e.parent == Some(boss))
         .map(|e| e.id)
         .collect();
-    assert_eq!(escorts.len(), 15);
+    let activated = world.entities[&boss].activated;
     let mut character =
         Character::fresh(world.content.get(crate::content::WIZARD).unwrap()).unwrap();
     character.id = 2;
@@ -299,7 +336,7 @@ fn lair_traps_retire_after_one_volley_and_late_joins_keep_owned_escorts() {
     world.enter(character, None).unwrap();
     world.npc_step();
     assert_eq!(world.entities[&boss].activated, activated);
-    assert_eq!(world.entities[&boss].stage, Some(3));
+    assert_eq!(world.entities[&boss].stage, Some(6));
     assert_eq!(
         world
             .actors()
@@ -311,6 +348,113 @@ fn lair_traps_retire_after_one_volley_and_late_joins_keep_owned_escorts() {
     world.remove_entity(boss);
     world.step();
     assert!(escorts.iter().all(|id| !world.entities.contains_key(id)));
+}
+
+#[test]
+fn septavius_hit_point_gates_skip_the_spiral_and_cut_phases_short() {
+    let (mut world, _) = fixture(0x18, false);
+    world.encounter = true;
+    let boss = world
+        .spawn_entity(0xd90, Pos { x: 14.5, y: 8.5 }, vec![])
+        .unwrap();
+    world.npc_step();
+    assert_eq!(world.entities[&boss].stage, Some(0));
+    let max = world.content.objects[&0xd90].hp;
+    // Below 65% the spiral ends at once; below 30% Pestilence; below 10% the summons.
+    for (stage, percent, next) in [(0, 64, 1), (4, 29, 5), (6, 9, 7), (4, 31, 4)] {
+        let e = world.entities.get_mut(&boss).unwrap();
+        e.stage = Some(stage);
+        e.activated = Some(world.now);
+        e.hp = max * percent / 100;
+        world.septavius_mechanics(boss).unwrap();
+        assert_eq!(world.entities[&boss].stage, Some(next), "stage {stage}");
+    }
+}
+
+#[test]
+fn septavius_volleys_follow_release_7_phases() {
+    use crate::encounter::attacks::septavius_schedule;
+    let shots = |stage, age| septavius_schedule(stage, age).snapshot(0.);
+    // Spiral: a fixed triple turning 15 deg every 0.2 s, plus the aimed 160-damage bullet in Triforce 4 and 8.
+    for turn in 0..8 {
+        let volley = shots(0, turn * 200);
+        let spiral: Vec<_> = volley
+            .iter()
+            .filter(|(projectile, _)| *projectile == 0)
+            .map(|(_, angle)| angle.to_degrees().round() as i64)
+            .collect();
+        let at = turn as i64 * 15;
+        assert_eq!(spiral, [at - 120, at, at + 120], "turn {turn}");
+        assert_eq!(
+            volley
+                .iter()
+                .filter(|(projectile, _)| *projectile == 4)
+                .count(),
+            usize::from(matches!(turn, 3 | 7))
+        );
+    }
+    // Rings: four 12-rings of the 160-damage bullet, 1.5 s apart, one shot due east.
+    let rings: Vec<_> = (0..5900)
+        .step_by(50)
+        .map(|age| shots(2, age))
+        .filter(|volley| !volley.is_empty())
+        .collect();
+    assert_eq!(rings.len(), 4);
+    assert!(rings.iter().all(|volley| volley.len() == 12
+        && volley.iter().all(|(projectile, _)| *projectile == 4)
+        && volley.iter().any(|(_, angle)| angle.abs() < 1e-4)));
+    // Pestilence: 18 Quiet triples and 10 Confuse stars in each 5 s turn.
+    let turn: Vec<_> = (0..5000)
+        .step_by(50)
+        .flat_map(|age| shots(4, age))
+        .collect();
+    assert_eq!(
+        turn.iter()
+            .filter(|(projectile, _)| *projectile == 1)
+            .count(),
+        54
+    );
+    assert_eq!(
+        turn.iter()
+            .filter(|(projectile, _)| *projectile == 2)
+            .count(),
+        10
+    );
+    // Summon: an aimed triple of the 60-damage bullet every second.
+    for age in [0, 1000, 10000] {
+        let volley = shots(6, age);
+        assert_eq!(volley.len(), 3);
+        assert!(volley.iter().all(|(projectile, _)| *projectile == 5));
+    }
+    assert!(shots(6, 500).is_empty());
+    for stage in [1, 3, 5, 7] {
+        assert!(
+            (0..4000)
+                .step_by(50)
+                .all(|age| shots(stage, age).is_empty())
+        );
+    }
+}
+
+#[test]
+fn lair_vampires_fire_their_green_bolt_and_reapers_fire_fast() {
+    use crate::encounter::attacks::{Action, Prediction};
+    for kind in [0xda5, 0xda6] {
+        let schedule = crate::encounter::attacks::schedule(kind, 300, 0).unwrap();
+        let projectiles: Vec<_> = schedule
+            .attacks
+            .iter()
+            .map(|attack| match attack.action {
+                Action::Shoot { projectile, .. } => projectile,
+                Action::Grenade { .. } => u8::MAX,
+            })
+            .collect();
+        assert_eq!(projectiles, [0, 1]);
+        assert!(matches!(schedule.attacks[0].predict, Prediction::Lead(lead) if lead == 1.));
+        assert_eq!(schedule.attacks[1].range, 3.);
+    }
+    let reaper = crate::encounter::profile(0xda4).unwrap();
+    assert_eq!((reaper.interval, reaper.range), (200, 3.));
 }
 
 #[test]
