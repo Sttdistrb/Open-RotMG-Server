@@ -318,16 +318,21 @@ fn table(kind: u16) -> &'static [(f64, Pick)] {
         | crate::dungeon::jungle::WARRIOR
         | crate::dungeon::jungle::HUNTER => &[(0.1, Item(0xc1a))],
         kind if crate::dungeon::jungle::ROSTER.contains(&kind) => &[],
-        // https://web.archive.org/web/20120201110941/http://forums.wildshadow.com/wiki/realm-mad-god/arachna-spider-queen
+        // https://web.archive.org/web/20120201110941/http://forums.wildshadow.com/wiki/realm-mad-god/arachna-spider-queen, but the Golden
+        // Dagger at 30 % (Release 7.0 server data (early 2013), testingObjects.xml): the wiki's 99 % (Build 117 block) fits neither 2012
+        // kill on video, whose brown bags held only Healing Ichor (8Uv7XGMabZI 2012-05-27 t=430.9, oMP3hUIl3qI 2012-11-13 t=180.3).
         crate::dungeon::spider::BOSS => &[
             (0.99, Item(0x707)),
             (0.25, Item(0x707)),
             (0.23, Item(0x708)),
             (0.23, Item(0x709)),
-            (0.99, Item(0xa16)),
+            (0.3, Item(0xa16)),
         ],
-        // https://web.archive.org/web/20120216023204/http://forums.wildshadow.com/wiki/realm-mad-god/brown-den-spider
-        0x21d..=0x220 => &[(0.15, Item(0x707))],
+        // Healing Ichor 5 % (Release 7.0 server data (early 2013), objects.xml). The 15 % of the Build 115 wiki block
+        // (https://web.archive.org/web/20120216023204/http://forums.wildshadow.com/wiki/realm-mad-god/brown-den-spider) sits beside
+        // projectile stats (speed 10, 1 s) that 123.5.1 no longer has; the next revision drops the rate:
+        // https://web.archive.org/web/20120519001827/http://forums.wildshadow.com/wiki/realm-mad-god/brown-den-spider
+        0x21d..=0x220 => &[(0.05, Item(0x707))],
         0x21b | 0x21c | 0x937..=0x93f => &[],
         crate::dungeon::trench::HERMIT => &[
             (0.1, Item(0xa34)),
@@ -2037,6 +2042,32 @@ mod lab_loot_tests {
         let content = content();
         for kind in ROSTER {
             validate(&content, *kind).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod spider_loot_tests {
+    use super::*;
+    use crate::dungeon::spider::BOSS;
+
+    fn rates(kind: u16, item: u16) -> Vec<f64> {
+        (table(kind).iter())
+            .filter(|(_, pick)| matches!(pick, Pick::Item(id) if *id == item))
+            .map(|(chance, _)| *chance)
+            .collect()
+    }
+
+    #[test]
+    fn arachna_golden_dagger_drops_at_thirty_percent_and_spider_ichor_at_five() {
+        validate(&Content::load(std::path::Path::new("data")).unwrap(), BOSS).unwrap();
+        // The Golden Dagger 30 % (99 % before); her Healing Ichor and uniques keep their rates.
+        assert_eq!(rates(BOSS, 0xa16), [0.3]);
+        assert_eq!(rates(BOSS, 0x707), [0.99, 0.25]);
+        assert_eq!([rates(BOSS, 0x708), rates(BOSS, 0x709)], [[0.23], [0.23]]);
+        // Each adult spider: one Healing Ichor roll at 5 % (15 % before).
+        for kind in 0x21d..=0x220 {
+            assert_eq!((table(kind).len(), rates(kind, 0x707)), (1, vec![0.05]));
         }
     }
 }

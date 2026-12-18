@@ -160,6 +160,9 @@ impl World {
         if e.kind == 0x651 {
             return Ok(Some(crate::encounter::white_demon_schedule(elapsed)));
         }
+        if e.kind == crate::dungeon::spider::BOSS {
+            return self.arachna_schedule(id, elapsed).map(Some);
+        }
         if matches!(
             e.kind,
             crate::dungeon::manor::KAGE | crate::dungeon::manor::MINE
