@@ -9,7 +9,8 @@ fn balanced(kind: u16, item: u16) -> bool {
             | (0xd90, 0xc02)
             | (0x90a | 0xe1d, 0xc01)
             | (0xd78, 0xc05)
-            | (crate::dungeon::lab::BOSS, 0xc30 | 0xc32)
+            | (crate::dungeon::lab::BOSS, 0xc30 | 0xc32 | 0xc33)
+            | (crate::dungeon::lab::CREATION, 0xc31 | 0xc33)
             | (
                 crate::dungeon::manor::BOSS | crate::dungeon::manor::COFFIN,
                 0xc09
@@ -244,6 +245,9 @@ mod tests {
             (0xd78, 0xc05),
             (crate::dungeon::lab::BOSS, 0xc30),
             (crate::dungeon::lab::BOSS, 0xc32),
+            (crate::dungeon::lab::BOSS, 0xc33),
+            (crate::dungeon::lab::CREATION, 0xc31),
+            (crate::dungeon::lab::CREATION, 0xc33),
             (crate::dungeon::manor::BOSS, 0xc09),
             (crate::dungeon::manor::COFFIN, 0xc09),
         ];

@@ -818,3 +818,67 @@ fn enforcer_death_releases_one_to_three_mini_bots() {
     }
     assert_eq!(counts, BTreeSet::from([1, 2, 3]));
 }
+
+#[tokio::test]
+async fn lab_minions_leave_public_potions_and_owner_only_equipment() {
+    let (mut w, _) = arena();
+    w.name = "Mad Lab".into();
+    w.encounter = true;
+    let store = crate::store::Store::open(std::path::Path::new(":memory:"), &w.content).unwrap();
+    let (_, home) = doctor(&w);
+    let account = store.list("minion-hunter".into()).await.unwrap();
+    let character = store
+        .create(account.id, w.content.get(crate::content::WIZARD).unwrap())
+        .await
+        .unwrap();
+    let player = w.enter(character, None).unwrap();
+    w.players.get_mut(&player).unwrap().pos = home;
+    let (character, owner) = {
+        let c = &w.players[&player].character;
+        (c.id, c.account)
+    };
+    let spot = Pos {
+        x: home.x,
+        y: home.y + 3.,
+    };
+    let (mut public, mut cage_public, mut owned) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for seed in 0..300u64 {
+        w.rng = rand::rngs::StdRng::seed_from_u64(seed);
+        // Dungeon and cage Experiments and Cyborgs all carry owner-only equipment lists.
+        let kind = [0x981, 0x1e23, 0x980, 0x1e24][seed as usize % 4];
+        let id = w.spawn_entity(kind, spot, vec![]).unwrap();
+        w.entities
+            .get_mut(&id)
+            .unwrap()
+            .damage
+            .insert(character, 100);
+        w.defeat_entity(id).unwrap();
+        for bag in w.bag_expiry.keys().copied().collect::<Vec<_>>() {
+            let bag = w.remove_entity(bag);
+            let items: Vec<_> = bag
+                .items
+                .iter()
+                .copied()
+                .filter(|item| *item >= 0)
+                .collect();
+            if bag.extra_stats.contains(&(54, owner)) {
+                assert_ne!(bag.kind, 0x500, "{kind:#x}: owner-only bags are coloured");
+                assert!(items.iter().all(|item| !matches!(item, 0xa22 | 0xa23)));
+                owned.extend(items);
+            } else {
+                assert!(bag.extra_stats.iter().all(|(stat, _)| *stat != 54));
+                assert_eq!(bag.kind, 0x500, "{kind:#x}: public bags are brown");
+                assert!(items.iter().all(|item| matches!(item, 0xa22 | 0xa23)));
+                if (0x1e23..=0x1e25).contains(&kind) {
+                    cage_public.extend(items.iter().copied());
+                }
+                public.extend(items);
+            }
+        }
+    }
+    assert_eq!(public, BTreeSet::from([0xa22, 0xa23]));
+    // Dr Terrible's cage minions leave Magic potions only.
+    assert_eq!(cage_public, BTreeSet::from([0xa23]));
+    assert!(!owned.is_empty());
+}
