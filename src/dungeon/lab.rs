@@ -178,10 +178,13 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
         (7, -7, 0x994),
         (-7, 7, 0x995),
         (7, 7, 0x996),
-        (-9, 0, CAGE),
-        (9, 0, CAGE),
-        (0, -9, CAGE),
-        (0, 9, CAGE),
+        // Cages stand in pairs on the W and E walls only, none at the N door or S entrance: Wild Shadow wiki Mad Lab
+        // (Last updated: 123.5.1) https://web.archive.org/web/20130508/http://forums.wildshadow.com/wiki/realm-mad-god/mad-lab
+        // layout image; hiaac1s96Ow (2012-09-01) t=507-516. The pair spacing is an estimate.
+        (-9, -1, CAGE),
+        (-9, 1, CAGE),
+        (9, -1, CAGE),
+        (9, 1, CAGE),
     ] {
         map.cells[at(56 + dx, 12 + dy)].object = Some(kind);
     }
