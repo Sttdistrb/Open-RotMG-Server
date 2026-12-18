@@ -2,13 +2,19 @@
 use super::*;
 mod ai;
 #[cfg(test)]
+mod boss_tests;
+mod bosses;
+#[cfg(test)]
+mod minion_tests;
+mod minions;
+#[cfg(test)]
 mod tests;
+mod worship;
 
-use crate::encounter::tomb as weapons;
 use crate::{
     condition,
     dungeon::tomb as d,
-    encounter::{Anchor, Motion, nr_speed},
+    encounter::{Anchor, Motion},
 };
 use std::f32::consts::TAU;
 
@@ -16,16 +22,39 @@ use std::f32::consts::TAU;
 pub(super) struct State {
     pub anchor: Option<i32>,
     pub producer: Option<i32>,
-    pub peers: Option<[i32; 3]>,
+    /// An ordered boss orbits (orderer, orderer's state entry count).
     pub guard: Option<(i32, u64)>,
-    pub press_since: Option<u64>,
+    /// `ObjectToss` landings in flight: (deadline, position).
+    pub tosses: Vec<(u64, Pos)>,
     pub next_heal: u64,
     pub next_spawn: u64,
     pub initialized: bool,
-    pub artifacts_unlocked: bool,
     pub completion_pos: Option<Pos>,
     pub paralyzed: bool,
-    pub circling: bool,
+    /// The entity a boss is circling; a new center re-takes the angle from the boss's position.
+    pub circling: Option<i32>,
+    /// Boss state entries so far: one attack clock set and one order identity per entry.
+    pub stint: u64,
+    /// `Remind` child entries in the current state.
+    pub reminds: u64,
+    /// `FollowOrders` target and the next search; artifacts search their protectee with the same clock.
+    pub listen: Option<i32>,
+    pub next_listen: u64,
+    /// The order being obeyed: (orderer, orderer stint, Remind entry).
+    pub order: Option<(i32, u64, u64)>,
+    /// Ordered Orbit: (radius, speed).
+    pub guard_orbit: (f32, f32),
+    /// `MakeMinions` deadlines of the current state; children remember (state, behaviour).
+    pub makers: [u64; 6],
+    pub maker: Option<(u64, u8)>,
+    /// Nut's `Heal` countdowns per state and behaviour, which run only while that state is active.
+    pub heal_left: [[u64; 3]; 10],
+    pub last_tick: u64,
+    /// Per-state Orbit radius and speed factors, drawn once.
+    pub variation: [[f32; 2]; 10],
+    /// GoInsane `StayCloseToSpawn`: engaged, and the next check.
+    pub leash: bool,
+    pub leash_at: u64,
 }
 impl State {
     pub fn for_kind(kind: u16) -> Option<Self> {
@@ -34,7 +63,15 @@ impl State {
     pub fn suspend(&mut self, delta: u64) {
         self.next_heal += delta;
         self.next_spawn += delta;
-        self.press_since = None;
+        self.next_listen += delta;
+        self.last_tick += delta;
+        self.leash_at += delta;
+        for deadline in &mut self.makers {
+            *deadline += delta;
+        }
+        for (deadline, _) in &mut self.tosses {
+            *deadline += delta;
+        }
     }
 }
 
@@ -90,16 +127,11 @@ impl World {
             let e = &self.entities[&id];
             let bound = if d::STATUES.contains(&e.kind) {
                 Some(anchor)
-            } else if matches!(e.kind, 0xd2a | 0xd2b | d::TRAP) {
-                let kind = if e.kind == d::TRAP {
-                    d::SWITCH
-                } else {
-                    d::SARCOPHAGUS
-                };
-                let radius = if e.kind == d::TRAP { 6. } else { 10. };
+            } else if matches!(e.kind, 0xd2a | 0xd2b) {
+                // Bomb traps are not map objects: each switch tosses its own and binds them as they land.
                 let owners: Vec<_> = self
                     .actors()
-                    .filter(|other| other.kind == kind && other.pos.distance(e.pos) < radius)
+                    .filter(|other| other.kind == d::SARCOPHAGUS && other.pos.distance(e.pos) < 10.)
                     .map(|e| e.id)
                     .collect();
                 ensure!(
@@ -187,245 +219,6 @@ impl World {
             .map(|e| e.id)
             .collect()
     }
-    pub(super) fn tomb_guard(&self, id: i32) -> Option<i32> {
-        let (caller, phase) = self.entities[&id].tomb.as_ref()?.guard?;
-        self.entities
-            .get(&caller)
-            .filter(|e| d::BOSSES.contains(&e.kind) && e.stage == Some(phase))
-            .map(|e| e.id)
-    }
-    fn tomb_say(&self, id: i32, text: &str) {
-        let name = match self.entities[&id].kind {
-            d::NUT => "Nut",
-            d::GEB => "Geb",
-            d::BES => "Bes",
-            _ => "Sarcophagus",
-        };
-        self.broadcast_text(name, text);
-    }
-    fn tomb_enter(&mut self, id: i32, phase: u64, shield: bool) -> Result<()> {
-        let kind = self.entities[&id].kind;
-        let (rate, radius) = if matches!(phase, weapons::SPECIAL_TWO | weapons::SPECIAL_THREE) {
-            (0.9, 10.)
-        } else {
-            let slot = usize::try_from(phase.min(6))?;
-            match kind {
-                d::NUT => (
-                    [0.6, 0.6, 0.7, 0.6, 0.6, 0.6, 0.6][slot],
-                    [5., 5., 4., 6., 7., 4., 5.][slot],
-                ),
-                d::GEB => (0.6, [5., 5., 5., 5., 5., 4., 4.][slot]),
-                d::BES => (
-                    [0.6, 0.6, 0.7, 0.6, 0.7, 0.6, 0.6][slot],
-                    [5., 5., 5., 3., 5., 7., 7.][slot],
-                ),
-                _ => bail!("Tomb phase entered by non-boss {kind:#x}"),
-            }
-        };
-        let orbit = realm_events::Orbit {
-            speed: nr_speed(rate * self.rng.gen_range(0.9..=1.1)),
-            radius: radius + self.rng.gen_range(-0.5..=0.5),
-            direction: if phase == 0 {
-                -1.
-            } else {
-                self.entities[&id]
-                    .orbit
-                    .context("Tomb phase lost its orbit direction")?
-                    .direction
-            },
-        };
-        let e = self.entities.get_mut(&id).unwrap();
-        e.stage = Some(phase);
-        e.activated = Some(self.now);
-        e.next_shot = self.now;
-        e.orbit = Some(orbit);
-        e.tomb.as_mut().context("Tomb boss state missing")?.circling = false;
-        e.condition &=
-            !(condition::bit(condition::ARMORED) | condition::bit(condition::INVULNERABLE));
-        if kind == d::BES || phase == 0 {
-            e.condition |= condition::bit(condition::ARMORED);
-        }
-        if shield {
-            e.condition |= condition::bit(condition::INVULNERABLE);
-        }
-        if phase == weapons::RAGE {
-            e.tomb.as_mut().context("Tomb boss state missing")?.guard = None;
-        }
-        if matches!(phase, 5 | 6) {
-            let brain = self
-                .entities
-                .get_mut(&id)
-                .unwrap()
-                .tomb
-                .as_mut()
-                .context("Tomb boss state missing")?;
-            brain.artifacts_unlocked = true;
-            brain.next_spawn = self.now;
-        }
-        if matches!(phase, weapons::SPECIAL_TWO | weapons::SPECIAL_THREE) {
-            self.apply_condition(id, condition::ARMOR_BROKEN, weapons::SPECIAL_ARMOR_BREAK_MS)?;
-        }
-        if phase == weapons::RAGE {
-            self.flash_inland(id, 0xffff0000, 1., 9000001.);
-        }
-        let text = match phase {
-            0 => Some(if kind == d::BES {
-                "THIS WILL NOW BE YOUR TOMB!"
-            } else if kind == d::NUT {
-                "YOU HAVE AWAKENED US!"
-            } else {
-                "ENOUGH OF YOUR VANDALISM!"
-            }),
-            1 => Some("Impudence! I am an immortal, I needn't take you seriously."),
-            3 => Some(if kind == d::BES {
-                "Nut, disable our foes!"
-            } else {
-                "Bes, protect me at once!"
-            }),
-            4 => Some(if kind == d::BES || kind == d::NUT {
-                "Geb, eradicate these cretins from our tomb!"
-            } else {
-                "Nut, disable our foes!"
-            }),
-            5 => Some(if kind == d::BES {
-                "Nut, let them wish they were dead!"
-            } else if kind == d::NUT {
-                "My artifacts shall make your lethargic lives end much more swiftly!"
-            } else {
-                "My artifacts shall destroy you from your soul to your flesh!"
-            }),
-            6 if kind == d::BES => {
-                Some("My artifacts shall prove my wall of defense is impenetrable!")
-            }
-            weapons::RAGE => Some(if kind == d::BES {
-                "The end of your path is here!"
-            } else if kind == d::NUT {
-                "This cannot be! You shall not succeed!"
-            } else {
-                "Argh! You shall pay for your crimes!"
-            }),
-            _ => None,
-        };
-        if let Some(text) = text {
-            self.tomb_say(id, text);
-        }
-        if matches!(phase, 3 | 4) {
-            let helper = match (kind, phase) {
-                (d::BES, 3) => 0,
-                (d::BES, 4) | (d::NUT, 4) => 1,
-                (d::GEB, 4) => 0,
-                _ => 2,
-            };
-            let peers = self.entities[&id]
-                .tomb
-                .as_ref()
-                .context("Tomb boss state missing")?
-                .peers
-                .context("Tomb boss identities missing")?;
-            let helper = peers[helper];
-            if self.entities.contains_key(&helper)
-                && self.entities[&helper].stage != Some(weapons::RAGE)
-                && self.tomb_guard(helper).is_none()
-            {
-                self.entities
-                    .get_mut(&helper)
-                    .unwrap()
-                    .tomb
-                    .as_mut()
-                    .context("Tomb protector state missing")?
-                    .guard = Some((id, phase));
-            }
-        }
-        tracing::info!(entity = id, kind, phase, shield, "Tomb boss phase entered");
-        Ok(())
-    }
-    fn tomb_boss_step(&mut self, id: i32) -> Result<()> {
-        let e = &self.entities[&id];
-        let kind = e.kind;
-        let phase = e.stage.context("Tomb boss phase missing")?;
-        let age = self.now - e.activated.context("Tomb boss phase clock missing")?;
-        let hp = e.hp;
-        let desired = weapons::phase_for_hp(kind, hp)?;
-        let shield = if phase == 1 {
-            2000
-        } else if (3..=weapons::RAGE).contains(&phase) {
-            weapons::SHIELD_MS
-        } else {
-            0
-        };
-        if age >= shield {
-            self.entities.get_mut(&id).unwrap().condition &=
-                !condition::bit(condition::INVULNERABLE);
-        }
-        if matches!(phase, weapons::SPECIAL_TWO | weapons::SPECIAL_THREE) {
-            if desired == weapons::RAGE {
-                self.tomb_enter(id, weapons::RAGE, true)?;
-            } else if age >= weapons::SPECIAL_MS {
-                let destination = desired.max(phase - 5);
-                self.tomb_enter(
-                    id,
-                    destination,
-                    destination != phase - 5 && destination >= 3,
-                )?;
-            }
-        } else if age >= shield && desired > phase {
-            let next = phase + 1;
-            self.tomb_enter(id, next, next != 2)?;
-        } else if matches!(phase, 3 | 4) && age >= weapons::SPECIAL_AFTER_MS {
-            self.tomb_enter(id, phase + 5, false)?;
-        }
-        Ok(())
-    }
-    fn tomb_awaken(&mut self) -> Result<()> {
-        for kind in d::BOSSES {
-            crate::encounter::validate(&self.content, kind)?;
-            crate::loot::validate(&self.content, kind)?;
-        }
-        for kind in d::STATUES {
-            let statues: Vec<_> = self.actors().filter(|e| e.kind == kind).collect();
-            ensure!(
-                statues.len() == 1 && self.walkable(statues[0].pos),
-                "Tomb awakening preflight rejected statue {kind:#x}"
-            );
-        }
-        let mut births = Vec::new();
-        for (i, kind) in d::STATUES.into_iter().enumerate() {
-            let statues: Vec<_> = self
-                .actors()
-                .filter(|e| e.kind == kind)
-                .map(|e| e.id)
-                .collect();
-            ensure!(statues.len() == 1, "Tomb awakening lost statue {kind:#x}");
-            let id = statues[0];
-            let pos = self.entities[&id].pos;
-            let anchor = self.entities[&id]
-                .tomb
-                .as_ref()
-                .context("Tomb statue state missing")?
-                .anchor
-                .context("Tomb statue anchor missing")?;
-            self.remove_entity(id);
-            let new = self.tomb_spawn(None, pos, d::BOSSES[i], 1, 0., Some(anchor))?[0];
-            births.push(new);
-        }
-        let peers: [i32; 3] = births
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("Tomb awakening did not produce all three bosses"))?;
-        for id in peers {
-            self.entities
-                .get_mut(&id)
-                .unwrap()
-                .tomb
-                .as_mut()
-                .context("Tomb boss state missing")?
-                .peers = Some(peers);
-        }
-        tracing::info!(
-            ?peers,
-            "all objective sarcophagi defeated; Tomb bosses awakened"
-        );
-        Ok(())
-    }
     fn tomb_heal(&mut self, id: i32, amount: i32) -> Result<()> {
         let e = self
             .entities
@@ -451,41 +244,13 @@ impl World {
             self.tomb_awaken()?;
         }
         if d::BOSSES.contains(&e.kind) {
-            let anchor = e
-                .tomb
-                .as_ref()
-                .context("defeated Tomb boss state missing")?
-                .anchor
-                .context("defeated Tomb boss anchor missing")?;
-            let root = self
-                .entities
-                .get_mut(&anchor)
-                .context("Tomb completion anchor missing")?;
-            for (character, damage) in &e.damage {
-                let value = root.damage.entry(*character).or_default();
-                *value = value
-                    .checked_add(*damage)
-                    .context("Tomb participation damage overflow")?;
-            }
-            if !self
-                .actors()
-                .any(|e| d::BOSSES.contains(&e.kind) || d::STATUES.contains(&e.kind))
-            {
-                self.entities
-                    .get_mut(&anchor)
-                    .unwrap()
-                    .tomb
-                    .as_mut()
-                    .context("Tomb completion state missing")?
-                    .completion_pos = Some(e.pos);
-                self.defeat_entity(anchor)?;
-            }
+            self.tomb_boss_death(e)?;
         }
         if e.kind == 0xd1a {
-            let count = self.rng.gen_range(5..=8);
-            self.tomb_spawn(Some(e.id), e.pos, 0xd1b, count, 0., None)?;
+            self.mummy_death(e)?;
         }
-        if (0xd2d..=0xd30).contains(&e.kind) {
+        // MetamorphoseAtDeath prob 0.33 in the Release 7.0 server XML: only some jars hide a Scarab.
+        if (0xd2d..=0xd30).contains(&e.kind) && self.rng.gen_bool(0.33) {
             self.tomb_spawn(Some(e.id), e.pos, 0xd1b, 1, 0., None)?;
         }
         Ok(())

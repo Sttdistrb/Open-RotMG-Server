@@ -2,7 +2,72 @@ use super::{
     Motion, Profile,
     attacks::{Attack, Schedule},
     nr_speed,
+    tomb::xml_speed,
 };
+
+/// Grand Sphinx 0xd54 and Horrid Reaper 0xd55 states, in the order of data/reference/release-7.0/xml/encounters.xml.
+pub(crate) mod sphinx {
+    pub(crate) const START: u64 = 0;
+    pub(crate) const WARNING0: u64 = 1;
+    pub(crate) const FLAME_ON: u64 = 2;
+    pub(crate) const WARNING: u64 = 3;
+    pub(crate) const DEAD_ZED: u64 = 4;
+    pub(crate) const WARNING2: u64 = 5;
+    pub(crate) const BURN: u64 = 6;
+    pub(crate) const NO_MORE_REAPER: u64 = 7;
+    pub(crate) const REAPER_BREAK: u64 = 0;
+    pub(crate) const REAPER_SLOW_FOLLOW: u64 = 1;
+    pub(crate) const REAPER_FAST_FOLLOW: u64 = 2;
+    pub(crate) const REAPER_BREAK2: u64 = 3;
+    pub(crate) const REAPER_SPLASH: u64 = 4;
+    pub(crate) const REAPER_DIE: u64 = 5;
+    /// dead_zed1-5: the default angles of each 1 s sub-state's two Zedshot fans.
+    pub(crate) const ZED_ANGLES: [(f32, f32); 5] = [
+        (40., 220.),
+        (80., 260.),
+        (120., 320.),
+        (160., 360.),
+        (200., 40.),
+    ];
+    /// `afterTime` exit of each timed Sphinx state: (ms, successor). One cycle is 30.6 s.
+    pub(crate) fn timeline(stage: u64) -> Option<(u64, u64)> {
+        Some(match stage {
+            WARNING0 => (2000, FLAME_ON),
+            FLAME_ON => (7000, WARNING),
+            WARNING => (3000, DEAD_ZED),
+            DEAD_ZED => (8000, WARNING2),
+            WARNING2 => (3000, BURN),
+            BURN => (7600, WARNING0),
+            NO_MORE_REAPER => (3000, FLAME_ON),
+            _ => return None,
+        })
+    }
+    /// The Sphinx states that carry `ConditionEffect Invulnerable`.
+    pub(crate) fn invulnerable(stage: u64) -> bool {
+        matches!(
+            stage,
+            START | WARNING0 | WARNING | WARNING2 | NO_MORE_REAPER
+        )
+    }
+    /// The Reaper's fixed 2 / 4.5 / 3 / 3.5 / 6.5 s cycle; splash_damage loops back to slow_follow.
+    pub(crate) fn reaper_timeline(stage: u64) -> Option<(u64, u64)> {
+        Some(match stage {
+            REAPER_BREAK => (2000, REAPER_SLOW_FOLLOW),
+            REAPER_SLOW_FOLLOW => (4500, REAPER_FAST_FOLLOW),
+            REAPER_FAST_FOLLOW => (3000, REAPER_BREAK2),
+            REAPER_BREAK2 => (3500, REAPER_SPLASH),
+            REAPER_SPLASH => (6500, REAPER_SLOW_FOLLOW),
+            _ => return None,
+        })
+    }
+}
+
+/// A reference `type="auto"` volley ignores players: its first shot leaves at `default - angle * (count / 2)`.
+fn auto(projectile: u8, count: usize, angle: f32, default: f32, interval: u64) -> Attack {
+    let first = default - angle * (count / 2) as f32;
+    let centre = first + angle * (count - 1) as f32 / 2.;
+    Attack::fan(projectile, count, angle, interval, 0.).fixed(centre.to_radians())
+}
 
 pub(crate) const ROSTER: &[u16] = &[
     0x678, 0x679, 0x67a, 0x67b, 0x67c, 0x925, 0x65a, 0x65b, 0x65c, 0x65d, 0x65e, 0x935, 0x941,
@@ -57,16 +122,9 @@ pub(crate) fn profile(kind: u16) -> Profile {
         0x941 => (Motion::WanderHome { radius: 7. }, nr_speed(0.3), 50, 10.),
         0x942 => (Motion::WanderHome { radius: 5. }, nr_speed(0.85), 1400, 10.),
         0x943 => (Motion::WanderHome { radius: 12. }, nr_speed(1.), 50, 10.),
-        0xd54 => (Motion::Wander, nr_speed(0.5), 50, 20.),
-        0xd55 => (
-            Motion::Chase {
-                sight: 15.,
-                stop: 0.,
-            },
-            4.,
-            50,
-            10.,
-        ),
+        // Movement is per state in World::sphinx_movement.
+        0xd54 => (Motion::Wander, xml_speed(0.55), 50, 10.),
+        0xd55 => (Motion::Wander, xml_speed(3.), 50, 8.),
         0xd50 => (Motion::Stationary, 0., 50, 20.),
         0xd51 => (
             Motion::Orbit {
@@ -148,7 +206,6 @@ pub(crate) fn profile(kind: u16) -> Profile {
 }
 pub(crate) fn schedule(kind: u16, _hp: i32, stage: u64, choice: u8, age: u64) -> Schedule {
     let fan = Attack::fan;
-    let ring = Attack::ring;
     let mut state = 0;
     let mut at = age;
     let attacks = match kind {
@@ -218,42 +275,42 @@ pub(crate) fn schedule(kind: u16, _hp: i32, stage: u64, choice: u8, age: u64) ->
             at = age.saturating_sub(800);
             vec![fan(0, 1, 0., 500, 10.).chance(0.3).enabled(age >= 800)]
         }
-        // BehaviorDb.Sphinx.cs, realm-src@1855c017; GPL-3.0, NR-Core and Skilly (data/REALM-SRC-LICENSE).
+        // Shoot behaviours of data/reference/release-7.0/xml/encounters.xml: `offset` delays the first volley after state entry,
+        // targeted range defaults to 8 tiles, `predictive` is a per-volley chance, and auto volleys ignore players.
         0xd54 => {
             state = stage;
             match stage {
-                0 | 2 | 4 | 6 | 7 => vec![],
-                // Count-one source channels ignore shootAngle and remain independent.
-                1 => vec![
-                    fan(0, 1, 0., 800, 12.),
-                    fan(0, 3, 10., 1000, 12.),
-                    fan(0, 1, 0., 1000, 12.),
-                    fan(0, 1, 0., 1000, 12.),
+                sphinx::FLAME_ON => vec![
+                    fan(0, 3, 30., 600, 8.).chance(0.4),
+                    fan(0, 3, 120., 600, 8.).delay(300).chance(0.4),
                 ],
-                3 => (0..4)
-                    .flat_map(|n| {
-                        [0., 180.].map(move |opposite| {
-                            fan(1, 8, 10., 100000, 0.)
-                                .fixed((n as f32 * 70. + opposite).to_radians())
-                                .delay(n * 2000)
-                                .once()
-                        })
-                    })
-                    .collect(),
-                5 => vec![
-                    ring(2, 9, 2300, 0.).fixed(40f32.to_radians()),
-                    fan(2, 2, 4., 700, 20.).enabled(choice == 0),
-                    fan(2, 8, 5., 1100, 20.).enabled(choice == 1),
+                sphinx::DEAD_ZED => {
+                    // Each 1 s sub-state fires its two 1.6 s-cooldown fans once, on entry.
+                    let step = (age / 1000).min(7);
+                    state = 100 + step;
+                    at = age - step * 1000;
+                    let (a, b) = sphinx::ZED_ANGLES[(step % 5) as usize];
+                    vec![auto(1, 11, 7., a, 1600), auto(1, 11, 7., b, 1600)]
+                }
+                sphinx::BURN => vec![
+                    fan(2, 2, 6., 2000, 10.),
+                    fan(2, 2, 6., 2000, 10.).delay(500),
+                    auto(2, 9, 40., 20., 2000).delay(1000),
+                    fan(2, 2, 6., 2000, 10.).delay(1500),
+                    fan(2, 2, 6., 2000, 10.).delay(2000),
+                    fan(2, 8, 6., 2000, 10.).delay(2500),
                 ],
+                sphinx::START..=sphinx::NO_MORE_REAPER => vec![],
                 _ => panic!("invalid Sphinx phase"),
             }
         }
         0xd55 => {
             state = stage;
             match stage {
-                0 | 3 => vec![],
-                1 => vec![ring(0, 6, 700, 0.).fixed(60f32.to_radians())],
-                2 => vec![fan(0, 1, 0., 700, 7.)],
+                sphinx::REAPER_SLOW_FOLLOW => vec![fan(1, 1, 0., 400, 8.).delay(600).chance(0.4)],
+                sphinx::REAPER_FAST_FOLLOW => vec![fan(0, 1, 0., 200, 8.).delay(400).chance(0.4)],
+                sphinx::REAPER_SPLASH => vec![auto(0, 6, 60., 90., 600)],
+                sphinx::REAPER_BREAK..=sphinx::REAPER_DIE => vec![],
                 _ => panic!("invalid Reaper phase"),
             }
         }

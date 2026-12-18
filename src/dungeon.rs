@@ -91,7 +91,10 @@ pub fn portal_drop(enemy: u16) -> Option<(u16, f64)> {
         0xdc2 => Some((0x733, 0.2)),
         // Guaranteed drop: https://www.realmeye.com/wiki/kage-kami
         0x6db => Some((0x739, 1.)),
-        tomb::SPHINX => Some((tomb::PORTAL, 1.)),
+        // "Sometimes opens a portal": https://web.archive.org/web/20120516152646id_/http://forums.wildshadow.com/wiki/realm-mad-god/tomb-ancients
+        // MetamorphoseAtDeath prob .2 in the Release 7.0 server XML (data/reference/release-7.0/xml/encounters.xml), whose
+        // 55000-HP Sphinx is the 123.5.1 one; the Build 120 wiki's 50 % predates that rework.
+        tomb::SPHINX => Some((tomb::PORTAL, 0.2)),
         0x60e..=0x610 => Some((0x717, 0.01)),
         0x654 => Some((0x71b, 0.1)),
         0x62c | 0x637 => Some((0x719, 0.1)),

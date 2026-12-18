@@ -12,6 +12,8 @@ pub(super) struct Script {
     pub clones_spawned: usize,
     pub clone_tossed: bool,
     pub no_experience: bool,
+    /// A Horrid Reaper's Protect is walking it back to its Sphinx.
+    pub reprotecting: bool,
 }
 impl World {
     pub(super) fn landmark_bind(&mut self, id: i32) -> Result<Option<i32>> {

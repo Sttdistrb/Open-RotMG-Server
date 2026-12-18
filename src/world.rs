@@ -6595,12 +6595,8 @@ impl World {
                 .0;
             drops.entry(owner).or_default().push(item);
         }
-        let required = match defeated.kind {
-            crate::dungeon::trench::HERMIT => Some([0xa34, 0xa4c]),
-            // Sphinx's 1%-threshold potion rolls also have required counts: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/logic/db/BehaviorDb.Sphinx.cs
-            crate::dungeon::tomb::SPHINX => Some([0xa34, 0xa35]),
-            _ => None,
-        };
+        // The Grand Sphinx's SoulboundLoot lines (data/reference/release-7.0/xml/encounters.xml) have no required count.
+        let required = (defeated.kind == crate::dungeon::trench::HERMIT).then_some([0xa34, 0xa4c]);
         if let Some(required) = required {
             // NumRequired is an encounter-wide private floor, not a pair per raider: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/logic/loot/Loots.cs
             for item in required {
@@ -8238,6 +8234,8 @@ mod ocean_tests;
 mod pentaract_tests;
 #[cfg(test)]
 mod quest_tests;
+#[cfg(test)]
+mod sphinx_tests;
 
 #[cfg(test)]
 mod map_tests;
