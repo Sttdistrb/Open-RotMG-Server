@@ -1,5 +1,5 @@
 use super::*;
-use crate::dungeon::jungle::{COIL, EGG, SNAKE};
+use crate::dungeon::jungle::{COIL, COIL_GUARD, EGG, SNAKE};
 
 impl World {
     pub(super) fn populate_coil_snakes(
@@ -56,7 +56,7 @@ impl World {
             let egg = self.remove_entity(id);
             let tag = egg.quest.context("Coil egg lacks encounter ownership")?;
             let count = self.rng.gen_range(1..=2);
-            self.quest_birth((tag, egg.home, egg.pos), SNAKE, 16, count, 0.3)?;
+            self.quest_birth((tag, egg.home, egg.pos), SNAKE, COIL_GUARD, count, 0.3)?;
             let born: Vec<_> = self
                 .actors()
                 .filter(|e| {
@@ -92,7 +92,8 @@ impl World {
             })
             .sum::<usize>()
             + 2 * self.pending_named(id, Some(EGG));
-        if reserved + 2 > 16 {
+        // 2012 temples filled with hundreds of snakes; only the performance guard stops the eggs.
+        if reserved + 2 > COIL_GUARD {
             return Ok(());
         }
         let positions: Vec<_> = [(4., 0.), (0., 4.), (-4., 0.), (0., -4.)]

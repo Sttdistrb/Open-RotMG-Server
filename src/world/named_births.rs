@@ -41,7 +41,11 @@ impl World {
             let own = self.quest_entities(tag).count() + self.pending_named(tag, None);
             let live = self.quest_entities(tag).filter(|e| e.kind == kind).count()
                 + self.pending_named(tag, Some(kind));
-            if own >= 32 || live >= maximum {
+            let capacity = match self.entities.get(&tag).map(|root| root.kind) {
+                Some(crate::dungeon::jungle::COIL) => crate::dungeon::jungle::COIL_GUARD + 1,
+                _ => 32,
+            };
+            if own >= capacity || live >= maximum {
                 break;
             }
             ensure!(

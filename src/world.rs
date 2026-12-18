@@ -6472,8 +6472,12 @@ impl World {
                         "Manor completion requires one authored arena marker"
                     );
                     sites[0]
-                } else if defeated.kind == crate::dungeon::spider::BOSS {
+                } else if matches!(
+                    defeated.kind,
+                    crate::dungeon::spider::BOSS | crate::dungeon::jungle::BOSS
+                ) {
                     // The Realm Portal appears at the arena centre (Build 122.3, 2012-03-31; 2 videos), not where she wandered to.
+                    // Mixcoatl's opens at his arena centre among the loot after his chase: S9OZbt60-0o and N1PAbAGaZXI (2012-08-07).
                     defeated.home
                 } else {
                     defeated.pos
@@ -8196,6 +8200,8 @@ mod snake_tests;
 
 #[cfg(test)]
 mod death_chat_tests;
+#[cfg(test)]
+mod jungle_tests;
 #[cfg(test)]
 mod lab_tests;
 

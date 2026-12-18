@@ -121,10 +121,10 @@ pub fn schedule(kind: u16, stage: u64, age: u64) -> Schedule {
             ring(1, 6, 2000, 4.).delay(2000).fixed(0.),
         ],
         BOSS => match stage {
-            2 => vec![
-                fan(2, 1, 0., 1250, 10.),
-                fan(2, 1, 0., 1250, 10.).delay(250),
-            ],
+            // A continuous aimed stream of Fireball 2, evenly spaced about 1.8 tiles apart (one every ~0.3 s at
+            // 6 tiles/s): 23ab18pdL3k (2012-02-16) t=142.7-146.3, an estimate from one fight. Release 7.0 server
+            // data (early 2013) fires every tick for 1 s and pauses 0.8 s; that footage shows no pause in 1.8 s.
+            2 => vec![fan(2, 1, 0., 300, 10.)],
             3 => vec![spiral()],
             5 => vec![ring(0, 8, 400, 20.).fixed(0.)],
             6 => vec![

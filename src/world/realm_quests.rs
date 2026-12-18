@@ -348,6 +348,10 @@ impl World {
         // The shrine's two 20-skull density limits also need room for their root: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/logic/db/BehaviorDb.SkullShrine.cs#L16-L17
         let capacity = match self.entities.get(&tag) {
             Some(root) if root.kind == 0xd56 => 41,
+            // The coil and its guarded snakes and eggs; `coil_mechanics` enforces the guard itself.
+            Some(root) if root.kind == crate::dungeon::jungle::COIL => {
+                crate::dungeon::jungle::COIL_GUARD + 1
+            }
             _ => 32,
         };
         if own + count > capacity {
