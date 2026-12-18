@@ -63,6 +63,15 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
         );
     };
     shots(&w, 1, 3);
+    // The pools of the Creation's own room, wherever the generated layout puts it.
+    let pool = |w: &World, kind| {
+        w.actors()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.pos)
+            .min_by(|a, b| home.distance(*a).total_cmp(&home.distance(*b)))
+            .unwrap()
+    };
+    let (green, blue) = (pool(&w, lab::HEXXER), pool(&w, lab::DEHEXXER));
     for (elapsed, stage, projectile, count) in [
         (10000, 3, 0, 0),
         (0, 4, 6, 1),
@@ -81,7 +90,7 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
     }
     for _ in 0..3 {
         let e = w.entities.get_mut(&id).unwrap();
-        e.pos = Pos { x: 71.5, y: 12.5 };
+        e.pos = green;
         e.goal = Some(e.pos);
         w.lab_mechanics(id, Some(home), 0).unwrap();
         assert_eq!(w.entities[&id].stage, Some(2));
@@ -91,7 +100,7 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
             0
         );
         shots(&w, 0, 0);
-        w.entities.get_mut(&id).unwrap().pos = Pos { x: 75.5, y: 12.5 };
+        w.entities.get_mut(&id).unwrap().pos = blue;
         w.lab_mechanics(id, Some(home), 9999).unwrap();
         assert_eq!(w.entities[&id].stage, Some(2));
         w.now += 10000;
@@ -102,7 +111,7 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
                 ..
             }
         ));
-        w.entities.get_mut(&id).unwrap().pos = Pos { x: 75.5, y: 12.5 };
+        w.entities.get_mut(&id).unwrap().pos = blue;
         w.lab_mechanics(id, Some(home), 10000).unwrap();
         assert_eq!(w.entities[&id].stage, Some(8));
         shots(&w, 1, 3);
@@ -120,7 +129,12 @@ fn creation_attacks_and_pool_cycle_preserve_identity_and_damage() {
 #[test]
 fn lab_ordinary_variants_use_selected_projectiles_and_bounded_bursts() {
     let (mut w, _) = arena();
-    let target = Pos { x: 32.5, y: 30.5 };
+    // Open floor south of Dr Terrible in the generated boss room.
+    let boss = w.actors().find(|e| e.kind == lab::BOSS).unwrap().pos;
+    let target = Pos {
+        x: boss.x,
+        y: boss.y + 3.,
+    };
     for (kind, counts) in [
         (0x979, vec![(0, 2)]),
         (0x981, vec![(0, 1)]),
