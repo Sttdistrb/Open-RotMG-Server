@@ -5,6 +5,27 @@ use finale::{
     GuardianBrain, GuardianClock, GuardianDuo, GuardianMode, ORYX, ORYX2, OryxPhase,
 };
 
+/// Release 7.0 server data (early 2013) orbits: a Henchman circles Oryx 2 at 4.5 tiles, speed 1 ± 20 %; a Bile circles its Henchman at
+/// 3.5 ± 30 % tiles, speed 0.5 ± 30 %. Anything else does not orbit.
+fn cellar_orbit(kind: u16, rng: &mut impl rand::Rng) -> Option<realm_events::Orbit> {
+    let (radius, speed) = match kind {
+        0x944 => (
+            finale::HENCHMAN_ORBIT,
+            finale::ws_speed(1.) * rng.gen_range(0.8..=1.2),
+        ),
+        0xdf1 => (
+            3.5 * rng.gen_range(0.7..=1.3),
+            finale::ws_speed(0.5) * rng.gen_range(0.7..=1.3),
+        ),
+        _ => return None,
+    };
+    Some(realm_events::Orbit {
+        speed,
+        radius,
+        direction: 1.,
+    })
+}
+
 /// Where a guardian is going within its current block.
 struct GuardianMove {
     serial: u64,
@@ -34,6 +55,8 @@ pub(super) struct Actors {
     core: Option<Pos>,
     brutes: BTreeMap<i32, BruteState>,
     moves: BTreeMap<i32, GuardianMove>,
+    /// World time of Oryx 2's next everySoOften taunt.
+    pub(super) oryx2_taunt: u64,
 }
 impl Actors {
     pub(super) fn guardian_clock(&self, id: i32) -> Option<GuardianClock> {
@@ -133,19 +156,22 @@ impl World {
             .map(|e| e.id)
             .collect();
         for id in children {
+            let orbit = cellar_orbit(wave.kind, &mut self.rng);
             let e = self.entities.get_mut(&id).expect("summoned child missing");
-            e.expires
-                .set(self.now.checked_add(wave.lifetime), id, &mut self.timed_ids);
+            // u64::MAX is "never", also at world time 0.
+            let expires = if wave.lifetime == u64::MAX {
+                None
+            } else {
+                self.now.checked_add(wave.lifetime)
+            };
+            e.expires.set(expires, id, &mut self.timed_ids);
             e.activated.get_or_insert(self.now);
-            if e.kind == 0x944 {
-                e.orbit = Some(realm_events::Orbit {
-                    speed: crate::encounter::nr_speed(0.1 + self.rng.gen_range(-0.01..0.01)),
-                    radius: self.rng.gen_range(0.5..1.5),
-                    direction: -1.,
-                });
+            if e.orbit.is_none() {
+                e.orbit = orbit;
             }
-            if e.kind == 0xde4 {
-                e.condition |= condition::bit(condition::INVULNERABLE);
+            // Purple Goo is Invincible: only its puddle matters (Release 7.0 server data, early 2013).
+            if e.kind == 0xdf0 {
+                e.condition |= condition::bit(condition::INVINCIBLE);
             }
         }
         Ok(())
@@ -313,12 +339,16 @@ impl World {
         if kind == 0xd7e {
             return self.armor_mechanics(id, target);
         }
-        if kind == 0x944 && self.entities[&id].orbit.is_none() {
-            self.entities.get_mut(&id).unwrap().orbit = Some(realm_events::Orbit {
-                speed: crate::encounter::nr_speed(0.1 + self.rng.gen_range(-0.01..0.01)),
-                radius: self.rng.gen_range(0.5..1.5),
-                direction: -1.,
-            });
+        if kind == 0x944 {
+            // Map-born Henchmen get their orbit and minion group on waking.
+            if self.entities[&id].orbit.is_none() {
+                let orbit = cellar_orbit(kind, &mut self.rng);
+                self.entities.get_mut(&id).unwrap().orbit = orbit;
+            }
+            if self.entities[&id].stage.is_none() {
+                let group = self.rng.gen_range(0..finale::HENCHMAN_GROUPS.len()) as u64;
+                self.entities.get_mut(&id).unwrap().stage = Some(group);
+            }
         }
         if matches!(kind, 0x67e..=0x682) {
             self.entities.get_mut(&id).unwrap().stage.get_or_insert(0);
@@ -342,24 +372,57 @@ impl World {
             let mut brain = self.finale.bosses.entry(id).or_default().clone();
             let facts = brain.update(kind, hp, self.content.objects[&kind].hp, elapsed)?;
             let e = self.entities.get_mut(&id).unwrap();
-            e.condition &=
-                !(condition::bit(condition::INVULNERABLE) | condition::bit(condition::PARALYZED));
+            // Release 7.0 server data (early 2013): invulnerable for the 10 s after 30 %, still wandering (no paralysis).
+            e.condition &= !condition::bit(condition::INVULNERABLE);
             if facts.invulnerable {
                 e.condition |= condition::bit(condition::INVULNERABLE);
-            }
-            if facts.phase == OryxPhase::PrepareRage {
-                e.condition |= condition::bit(condition::PARALYZED);
             }
             for wave in facts.waves {
                 self.finale_wave(id, wave)?;
             }
+            if let Some(text) = facts.say {
+                // Say (not broadcast): the players who can see him; the 2012 chat shows it (8 fights, e.g. 2Z5HScNcjsE 2012-08-18 t=423).
+                let packet = chat::text_packet("#Oryx the Mad God", id, 10, text);
+                for p in self.players.values().filter(|p| p.known.contains(&id)) {
+                    send(p, packet.id, packet.body.clone());
+                }
+            }
+            if facts.dismiss {
+                // ByeByeMinions orders every Henchman listening to him (within 15 tiles) to decay in 0.4 s: no loot, no XP.
+                let deadline = self.now + finale::ORYX2_DECAY_MS;
+                let near: Vec<_> = self
+                    .actors()
+                    .filter(|e| {
+                        e.kind == 0x944
+                            && e.pos.distance(pos) <= finale::ORYX2_ORDER_RANGE
+                            && e.expires.is_none_or(|at| at > deadline)
+                    })
+                    .map(|e| e.id)
+                    .collect();
+                for henchman in near {
+                    self.entities.get_mut(&henchman).unwrap().expires.set(
+                        Some(deadline),
+                        henchman,
+                        &mut self.timed_ids,
+                    );
+                }
+            }
             if facts.changed {
+                if facts.phase == OryxPhase::Rage {
+                    // TimeToDie2 circles players: Circle picks its side at random.
+                    let direction = if self.rng.gen_bool(0.5) { 1. } else { -1. };
+                    self.entities.get_mut(&id).unwrap().orbit = Some(realm_events::Orbit {
+                        speed: finale::ws_speed(0.8),
+                        radius: 4.,
+                        direction,
+                    });
+                }
                 self.entities.get_mut(&id).unwrap().next_shot = self.now;
                 tracing::info!(entity=id,kind,phase=?facts.phase,"Oryx phase committed");
             }
             self.finale.bosses.insert(id, brain);
         }
-        if kind == 0xde4 || finale::oryx1::shielded(kind) {
+        if finale::oryx1::shielded(kind) {
             self.entities.get_mut(&id).unwrap().condition |=
                 condition::bit(condition::INVULNERABLE);
         }
@@ -367,16 +430,29 @@ impl World {
             return Ok(());
         }
         let gap = match kind {
-            0xde2 | 0xdf1 => 1000,
             0xd7f => 3000,
             0xd82 => 7000,
             // Per tower: footage HLraOCBJO94 t=613-617 shows throws every 0.4-1.2 s from two towers in view.
             // Each floor threw every ≈1.2-2.2 s (bBQRbAoRP_g 2012-04-01 t=244-289, HLraOCBJO94 t=613-617).
             0xd87 => self.rng.gen_range(1200..=2200),
+            // Release 7.0 server data (early 2013): Henchman MakeMinions cooldown 7, Monstrosity Shoot (childId) default cooldown 1, Aberrant
+            // ObjectToss cooldown 1.5, Bile MakeMinions cooldown 0.2; Oryx 2's Scarab tosses alternate every 1.2 s.
+            0x944 => finale::HENCHMAN_SUMMON_MS,
+            0xde1 => 1000,
+            0xde3 => 1500,
+            0xdf1 => 200,
+            ORYX2 => finale::ORYX2_TOSS_MS,
             _ => 5000,
         };
         self.entities.get_mut(&id).unwrap().next_aux = self.now + gap;
+        let group = (kind == 0x944).then(|| {
+            finale::HENCHMAN_GROUPS
+                [self.entities[&id].stage.unwrap_or(0) as usize % finale::HENCHMAN_GROUPS.len()]
+        });
         for wave in finale::summons(kind) {
+            if group.is_some_and(|group| !group.contains(&wave.kind)) {
+                continue;
+            }
             let count = match kind {
                 0xd7f => self.rng.gen_range(8..=15),
                 0xd82 => self.rng.gen_range(3..=5),
@@ -389,31 +465,46 @@ impl World {
             0xd87 if target.is_some_and(|p| pos.distance(p) <= 10.) => {
                 self.manor_toss(id, 0xd86, target.unwrap(), 850)?
             }
-            ORYX2 if self.finale.bosses[&id].phase() == Some(OryxPhase::Rage) => self.finale_wave(
-                id,
-                finale::Wave {
-                    kind: 0xde2,
-                    count: 1,
-                    radius: 7.,
-                    lifetime: 10_000,
-                },
-            )?,
-            0xde2 if target.is_some_and(|p| pos.distance(p) < 2.) => {
-                self.area_damage(
-                    kind,
-                    pos,
-                    3.,
-                    self.content.objects[&kind].projectiles[&0].min,
-                )?;
-                self.entities.get_mut(&id).unwrap().expires.set(
-                    Some(self.now + 50),
-                    id,
-                    &mut self.timed_ids,
-                );
+            // TimeToDie2: ObjectToss Scarabs 10.8 tiles out at 0/120/240°, then 7.4 tiles out at 60/180/300° 1.2 s later, each pair every
+            // 2.4 s; a toss lands after 1.5 s and the Scarab decays 5 s later.
+            ORYX2 if self.finale.bosses[&id].phase() == Some(OryxPhase::Rage) => {
+                let age = self.finale.bosses[&id]
+                    .rage_elapsed(elapsed)
+                    .context("rage clock missing")?
+                    .saturating_sub(finale::ORYX2_PREPARE_MS);
+                let (reach, turn) = if (age / finale::ORYX2_TOSS_MS).is_multiple_of(2) {
+                    (10.8, 0.)
+                } else {
+                    (7.4, 60f32)
+                };
+                for k in 0..3 {
+                    let angle = (turn + 120. * k as f32).to_radians();
+                    let at = Pos {
+                        x: pos.x + reach * angle.cos(),
+                        y: pos.y + reach * angle.sin(),
+                    };
+                    self.manor_toss(id, 0xde2, at, finale::SCARAB_DECAY_MS)?;
+                }
             }
+            // Monstrosity: a Scarab from its own square every second while a player is within 10 tiles.
+            0xde1 if target.is_some_and(|p| pos.distance(p) <= 10.) => {
+                let live = self.summoned_children(id, 0xde2).count();
+                self.finale_wave(
+                    id,
+                    finale::Wave {
+                        kind: 0xde2,
+                        count: live + 1,
+                        radius: 0.5,
+                        lifetime: finale::SCARAB_DECAY_MS,
+                    },
+                )?
+            }
+            // Aberrant: tosses a Blaster onto a player within 14 tiles every 1.5 s; it lands after 1.5 s and decays after 10 s.
+            0xde3 if target.is_some_and(|p| pos.distance(p) <= 14.) => {
+                self.manor_toss(id, 0xde4, target.unwrap(), 10_000)?
+            }
+            // Bile: a Purple Goo every 0.2 s, at most 20 alive, each decaying after 6 s (as long as its puddle projectile).
             0xdf1 => {
-                // One Goo per second, at most 20, per a disabled later comparator line: https://github.com/Omniraptyr/Valor-Server/blob/40fab9e80d8a44e922036d178b9d1f03aca66a44/VotR-Server/wServer/logic/db/BehaviorDb.Oryx.cs#L499
-                // Goo lasting as long as its 6000 ms projectile is a reconstruction.
                 let live = self
                     .actors()
                     .filter(|e| e.parent == Some(id) && e.kind == 0xdf0)
@@ -556,6 +647,7 @@ impl World {
     pub(super) fn finale_movement(
         &mut self,
         id: i32,
+        target: Option<Pos>,
         elapsed: u64,
     ) -> Result<(crate::encounter::Motion, f32)> {
         use crate::encounter::{Anchor, Motion, nr_speed};
@@ -634,10 +726,16 @@ impl World {
             0x1742..=0x1747 | 0x174a..=0x174e if e.orbit.is_some() => {
                 return Ok(self.oryx_orbit(id));
             }
+            // Release 7.0 server data (early 2013): "protect" orbits Oryx 2 (found within 15 tiles) for 2.5 s, then "go_anywhere" follows a
+            // player within 11 tiles to 4 tiles (speed 0.6) or wanders (speed 1.1) for 2 s.
             0x944 => {
-                if let Some((_, anchor)) = self
-                    .escort_anchor(id, ORYX2)?
-                    .filter(|(boss, _)| e.pos.distance(self.entities[boss].pos) < 10.)
+                let protect = (self.now - e.activated.unwrap_or(self.now))
+                    % finale::HENCHMAN_CYCLE_MS
+                    < finale::HENCHMAN_PROTECT_MS;
+                if protect
+                    && let Some((_, anchor)) = self.escort_anchor(id, ORYX2)?.filter(|(boss, _)| {
+                        e.pos.distance(self.entities[boss].pos) < finale::ORYX2_ORDER_RANGE
+                    })
                 {
                     let orbit = e
                         .orbit
@@ -652,32 +750,65 @@ impl World {
                 }
                 return Ok((
                     Motion::Follow {
-                        sight: 8.,
-                        stop: 3.,
-                        idle: nr_speed(0.2),
+                        sight: 11.,
+                        stop: 4.,
+                        idle: finale::ws_speed(1.1),
                         duration: 0,
                         cooldown: 0,
                     },
-                    nr_speed(0.2),
+                    finale::ws_speed(0.6),
                 ));
             }
+            // A Bile circles its Henchman (Japanese wiki "Henchman of Oryxの周りを回る"; Release 7.0 server data Orbit protectee Henchman).
+            0xdf1 => {
+                if let Some(orbit) = e.orbit
+                    && (*e.parent)
+                        .and_then(|parent| self.entities.get(&parent))
+                        .is_some_and(|henchman| henchman.kind == 0x944)
+                {
+                    return Ok((
+                        Motion::Orbit {
+                            anchor: Anchor::Parent,
+                            radius: orbit.radius,
+                        },
+                        orbit.speed,
+                    ));
+                }
+            }
             ORYX => return self.oryx_motion(id),
-            ORYX2
-                if self
+            // TimeToDie2 (Release 7.0 server data): "strafe" circles the target at 4 tiles (speed 0.8, acquire 13) for 4.5 s, then "runaway"
+            // keeps 7 tiles off (speed 0.6, acquire 12) for 3 s; without a target he stands. The 2013 Wild Shadow wiki: "begins to slowly
+            // chase nearby players" (https://web.archive.org/web/20130515185517id_/https://forums.wildshadow.com/wiki/realm-mad-god/oryx-mad-god-2).
+            ORYX2 => {
+                let brain = self
                     .finale
                     .bosses
                     .get(&id)
-                    .context("moving Oryx2 brain missing")?
-                    .phase()
-                    == Some(OryxPhase::Rage) =>
-            {
-                return Ok((
-                    Motion::Chase {
-                        sight: 25.,
-                        stop: 3.,
-                    },
-                    8.,
-                ));
+                    .context("moving Oryx2 brain missing")?;
+                if brain.phase() == Some(OryxPhase::Rage) {
+                    let age = brain
+                        .rage_elapsed(elapsed)
+                        .context("rage clock missing")?
+                        .saturating_sub(finale::ORYX2_PREPARE_MS);
+                    let strafe = age % finale::ORYX2_CYCLE_MS < finale::ORYX2_STRAFE_MS;
+                    return Ok(match target.map(|p| e.pos.distance(p)) {
+                        Some(distance) if strafe && distance < 13. => (
+                            Motion::Orbit {
+                                anchor: Anchor::Player,
+                                radius: 4.,
+                            },
+                            finale::ws_speed(0.8),
+                        ),
+                        Some(distance) if !strafe && distance < 12. => (
+                            Motion::Maintain {
+                                sight: 12.,
+                                distance: 7.,
+                            },
+                            finale::ws_speed(0.6),
+                        ),
+                        _ => (Motion::Stationary, 0.),
+                    });
+                }
             }
             _ => {}
         }
@@ -840,6 +971,8 @@ impl World {
                 let locked = self.spawn_exit(finale::LOCKED_CELLAR, defeated.pos)?;
                 self.bag_expiry.insert(locked, self.now + 120_000);
             } else {
+                // TauntBehavior AtDeath "mydeath", broadcast (o04wd2sAh5I 2012-09-23 t≈140, 2Z5HScNcjsE 2012-08-18 t≈481).
+                self.oryx2_broadcast(defeated.id, finale::ORYX2_DEATH);
                 self.spawn_exit(0x712, defeated.pos)?;
             }
             for e in self.entities.matching_mut(|e| e.kind == 0x71d) {
@@ -855,6 +988,32 @@ impl World {
         self.finale.brutes.remove(&defeated.id);
         self.finale.moves.remove(&defeated.id);
         Ok(())
+    }
+    /// A broadcast Oryx 2 line: chat for everyone in the dungeon and his speech bubble (TextMessage bubble time 10).
+    fn oryx2_broadcast(&self, id: i32, text: &str) {
+        tracing::info!(entity = id, %text, "Oryx 2 taunt");
+        let packet = chat::text_packet("#Oryx the Mad God", id, 10, text);
+        for p in self.players.values() {
+            send(p, packet.id, packet.body.clone());
+        }
+    }
+    /// Oryx 2 taunts his current HP every 20 s from the moment the Cellar opens, whether or not anyone is near him: players heard
+    /// "Pathetic mortals! I have 75000 hitpoints!" while still on the route (2Z5HScNcjsE 2012-08-18 t=205, Fnxqp0b328Y 2012-08-26 t=108).
+    pub(super) fn cellar_step(&mut self) {
+        if self.name != "Wine Cellar" || self.now < self.finale.oryx2_taunt {
+            return;
+        }
+        self.finale.oryx2_taunt = self.now + finale::ORYX2_TAUNT_MS;
+        let Some((id, hp)) = self
+            .entities
+            .values()
+            .find(|e| e.kind == ORYX2)
+            .map(|e| (e.id, e.hp))
+        else {
+            return;
+        };
+        let text = finale::oryx2_taunt(hp, &mut self.rng);
+        self.oryx2_broadcast(id, &text);
     }
 }
 

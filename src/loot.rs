@@ -13,6 +13,8 @@ pub(crate) const ABILITIES: &[i32] = &[4, 5, 11, 12, 13, 15, 16, 18, 19, 20, 21,
 // Armor rates below use selected-client tiers (wiki tier + 1), verified through all 39 named armors.
 pub(crate) const ARMOR: &[i32] = &[6, 7, 14];
 pub(crate) const RINGS: &[i32] = &[9];
+/// Tiered potions: Tier 3 is exactly the ten Wine Cellar wines (Fire Water … Shiraz).
+pub(crate) const POTIONS: &[i32] = &[10];
 pub(crate) fn fauna_private_table(kind: u16) -> &'static [(f64, Pick)] {
     use Pick::Tier;
     match kind {
@@ -78,6 +80,23 @@ pub(crate) fn fauna_private_table(kind: u16) -> &'static [(f64, Pick)] {
             (0.01, Tier(4, RINGS)),
         ],
         0x980 | 0x1e24 => &[(0.02, Tier(3, ABILITIES)), (0.01, Tier(4, RINGS))],
+        // Wine Cellar: wines are "a tiered drop (Tier 3 Potion) by all Wine Cellar minions" (Wild Shadow wiki, 2012-03-27:
+        // https://web.archive.org/web/20120327012621id_/http://forums.wildshadow.com/wiki/realm-mad-god/wines). Lists and rates are Release 7.0
+        // server data (early 2013) SoulboundLoot, client tiers; the Henchman list matches the 2012 page (T6-T7 weapons, T5-T7 armour in wiki
+        // tiers, T3 ring, T4 ability, T3 potion): https://web.archive.org/web/20120519020735id_/http://forums.wildshadow.com/wiki/realm-mad-god/henchman-oryx
+        0x944 => &[
+            (0.02, Tier(6, WEAPONS)),
+            (0.01, Tier(7, WEAPONS)),
+            (0.02, Tier(6, ARMOR)),
+            (0.01, Tier(7, ARMOR)),
+            (0.005, Tier(8, ARMOR)),
+            (0.02, Tier(3, ABILITIES)),
+            (0.005, Tier(4, ABILITIES)),
+            (0.01, Tier(3, RINGS)),
+            (0.02, Tier(3, POTIONS)),
+        ],
+        0xde0 | 0xde1 | 0xde3 | 0xdf1 => &[(0.01, Tier(3, POTIONS))],
+        0xdf2 => &[(0.025, Tier(3, POTIONS))],
         0x982 => &[
             (0.02, Tier(8, WEAPONS)),
             (0.02, Tier(7, ARMOR)),
@@ -1302,6 +1321,7 @@ fn fauna_multiplier(kind: u16) -> usize {
         0x941 => 8,
         0x949 | 0x950 | 0x945 | 0x957 => 2,
         0x1728 | 0x1729 | 0x172b | crate::dungeon::manor::KAGE => 1,
+        0x944 | 0xde0 | 0xde1 | 0xde3 | 0xdf1 | 0xdf2 => 1,
         kind if lab_minion(kind) => 1,
         _ => unreachable!("unsupported dual-channel fauna kind {kind:#x}"),
     }

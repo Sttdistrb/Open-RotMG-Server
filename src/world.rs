@@ -7125,7 +7125,7 @@ impl World {
                     }
                 }
             } else if crate::endgame::ROSTER.contains(&kind) {
-                match self.finale_movement(id, elapsed) {
+                match self.finale_movement(id, target, elapsed) {
                     Ok(movement) => movement,
                     Err(error) => {
                         tracing::error!(entity=id,%error,"endgame movement refused");
@@ -7640,7 +7640,8 @@ impl World {
             self.bullets.push(bullet);
         }
         // Shoot then retire, independent of the proximity poll; keep the owner until publication: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/logic/db/BehaviorDb.UndeadLair.cs#L462-L480
-        if matches!(kind, 0xda2 | 0xda3) && !notices.is_empty() {
+        // The Wine Cellar's Monstrosity Scarab and Aberrant Blaster die with their Explode (Release 7.0 server data, early 2013).
+        if matches!(kind, 0xda2 | 0xda3 | 0xde2 | 0xde4) && !notices.is_empty() {
             self.entities.get_mut(&id).unwrap().expires.set(
                 Some(self.now + 50),
                 id,
@@ -7650,7 +7651,7 @@ impl World {
                 entity = id,
                 kind,
                 shots = notices.len(),
-                "Lair trap detonated"
+                "single-use shooter detonated"
             );
         }
         enemy_shots::packets(id, &notices)
@@ -7677,6 +7678,7 @@ impl World {
         }
         self.merchant_step();
         self.lab_step();
+        self.cellar_step();
         self.expire_consumable_boosts();
         self.companion_step()
             .expect("validated companion simulation");
@@ -8212,6 +8214,8 @@ mod necromancer_tests;
 #[cfg(test)]
 mod priest_tests;
 
+#[cfg(test)]
+mod cellar_tests;
 #[cfg(test)]
 mod chamber_tests;
 #[cfg(test)]

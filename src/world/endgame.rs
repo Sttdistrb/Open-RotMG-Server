@@ -1015,41 +1015,126 @@ impl World {
             }
         }
         if self.name == "Wine Cellar" {
-            // Build 122 added destructible barrels (https://web.archive.org/web/20130605124909/forums.wildshadow.com/node/41768); their room-corner placement is a reconstruction.
-            let open = |x: i32, y: i32| {
-                self.walkable(Pos {
-                    x: x as f32 + 0.5,
-                    y: y as f32 + 0.5,
-                })
-            };
-            let corners: Vec<_> = (0..self.map.height)
-                .flat_map(|y| (0..self.map.width).map(move |x| (x, y)))
-                .filter(|&(x, y)| {
-                    let cell = &self.map.cells[(y * self.map.width + x) as usize];
-                    cell.object.is_none()
-                        && cell.region != 1
-                        && open(x, y)
-                        && [(-1, -1), (-1, 1), (1, -1), (1, 1)]
-                            .iter()
-                            .any(|&(dx, dy)| {
-                                !open(x - dx, y)
-                                    && !open(x, y - dy)
-                                    && open(x + dx, y)
-                                    && open(x, y + dy)
-                                    && open(x + dx, y + dy)
-                            })
-                })
-                .collect();
-            ensure!(!corners.is_empty(), "Wine Cellar map has no barrel corners");
-            for &(x, y) in &corners {
-                let pos = Pos {
-                    x: x as f32 + 0.5,
-                    y: y as f32 + 0.5,
-                };
-                self.spawn_entity(0xde5, pos, vec![])?;
-            }
-            tracing::info!(barrels = corners.len(), "reconstructed Wine Barrels placed");
+            self.place_cellar_props()?;
         }
+        Ok(())
+    }
+    /// Build 122 (2012-02-13) added "Destructible barrels" and "Wine pools flowing out of walls (aesthetic only)":
+    /// https://web.archive.org/web/20130605124909/forums.wildshadow.com/node/41768. No source gives their squares, so the layout is a
+    /// reconstruction from 2012 pictures: barrels are piled into room corners and some run on along a wall (three in one corner on the 2012
+    /// wiki screenshot, https://web.archive.org/web/2012id_/http://forums.wildshadow.com/sites/default/files/WC.png; a corner pile of about 15
+    /// in pdfr0HKrnsg 2012-09-27 t=120; piles of 5-8 in Fnxqp0b328Y 2012-08-26 t=96-112), and dark-red puddles lie at wall feet and on open
+    /// floor in almost every 2012 Cellar frame. Pile sizes, arm lengths and puddle density are estimates. Until Release 7 (2012-12-11, "Oryx 2
+    /// can now shoot through barrels") the selected client stops his shots at barrels: his 123.5.1 projectiles lack PassesCover.
+    fn place_cellar_props(&mut self) -> Result<()> {
+        let open = |x: i32, y: i32| {
+            self.walkable(Pos {
+                x: x as f32 + 0.5,
+                y: y as f32 + 0.5,
+            })
+        };
+        let free = |x: i32, y: i32| {
+            open(x, y) && {
+                let cell = &self.map.cells[(y * self.map.width + x) as usize];
+                cell.object.is_none() && cell.region != 1
+            }
+        };
+        // A fixed per-square hash keeps every Cellar instance identical.
+        let hash = |x: i32, y: i32| {
+            let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca6b);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2c1b_3c6d);
+            h ^ (h >> 12)
+        };
+        let mut barrels = BTreeSet::new();
+        for y in 0..self.map.height {
+            for x in 0..self.map.width {
+                if !free(x, y) {
+                    continue;
+                }
+                for (dx, dy) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
+                    let corner = !open(x - dx, y)
+                        && !open(x, y - dy)
+                        && open(x + dx, y)
+                        && open(x, y + dy)
+                        && open(x + dx, y + dy);
+                    if !corner {
+                        continue;
+                    }
+                    // A triangular pile 2-5 deep (3, 6, 10 or 15 barrels), then 0-3 more along each wall while the wall lasts. A pile
+                    // never reaches past the end of either wall, so doorways stay clear.
+                    let h = hash(x, y);
+                    let along = |step: &dyn Fn(i32) -> (i32, i32, i32, i32)| {
+                        (0..5)
+                            .take_while(|&k| {
+                                let (bx, by, wx, wy) = step(k);
+                                free(bx, by) && !open(wx, wy)
+                            })
+                            .count() as i32
+                    };
+                    let deep = (2 + h % 4) as i32;
+                    let deep = deep
+                        .min(along(&|k| (x + k * dx, y, x + k * dx, y - dy)))
+                        .min(along(&|k| (x, y + k * dy, x - dx, y + k * dy)));
+                    for i in 0..deep {
+                        for j in 0..deep - i {
+                            if free(x + i * dx, y + j * dy) {
+                                barrels.insert((x + i * dx, y + j * dy));
+                            }
+                        }
+                    }
+                    let arms = [(h / 4 % 4) as i32, (h / 16 % 4) as i32];
+                    for k in deep..deep + arms[0] {
+                        let (bx, by) = (x + k * dx, y);
+                        if !free(bx, by) || open(bx, by - dy) {
+                            break;
+                        }
+                        barrels.insert((bx, by));
+                    }
+                    for k in deep..deep + arms[1] {
+                        let (bx, by) = (x, y + k * dy);
+                        if !free(bx, by) || open(bx - dx, by) {
+                            break;
+                        }
+                        barrels.insert((bx, by));
+                    }
+                }
+            }
+        }
+        ensure!(!barrels.is_empty(), "Wine Cellar map has no barrel corners");
+        let mut puddles = vec![];
+        for y in 0..self.map.height {
+            for x in 0..self.map.width {
+                if !free(x, y) || barrels.contains(&(x, y)) {
+                    continue;
+                }
+                let walled = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+                    .iter()
+                    .any(|&(dx, dy)| !open(x + dx, y + dy));
+                if hash(y, x) % if walled { 10 } else { 120 } == 0 {
+                    puddles.push((x, y));
+                }
+            }
+        }
+        for &(x, y) in &barrels {
+            let pos = Pos {
+                x: x as f32 + 0.5,
+                y: y as f32 + 0.5,
+            };
+            self.spawn_entity(0xde5, pos, vec![])?;
+        }
+        for &(x, y) in &puddles {
+            let pos = Pos {
+                x: x as f32 + 0.5,
+                y: y as f32 + 0.5,
+            };
+            self.spawn_entity(0xde6, pos, vec![])?;
+        }
+        tracing::info!(
+            barrels = barrels.len(),
+            puddles = puddles.len(),
+            "reconstructed Wine Barrels and wine pools placed"
+        );
         Ok(())
     }
     pub(super) fn begin_unlock(

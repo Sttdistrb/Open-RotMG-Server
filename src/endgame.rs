@@ -107,8 +107,8 @@ pub fn profile(kind: u16) -> Option<Profile> {
         // A Quiet Bomb only fires its scheduled landing burst.
         0xd86 => (Motion::Stationary, 0., 1000, 0.),
         0xdf0 => (Motion::Stationary, 0., 6000, 0.),
-        // Bile "moves around randomly" (https://web.archive.org/web/20160522054322/http://www.realmeye.com/wiki/bile-of-oryx); Wander(.5) from a later comparator: https://github.com/Omniraptyr/Valor-Server/blob/40fab9e80d8a44e922036d178b9d1f03aca66a44/VotR-Server/wServer/logic/db/BehaviorDb.Oryx.cs#L493-L501
-        0xdf1 => (Motion::Wander, crate::encounter::nr_speed(0.5), 0, 0.),
+        // A Bile circles its Henchman (World::finale_movement); without one it wanders at Release 7.0 server data speed 0.5 (2.5 tiles/s).
+        0xdf1 => (Motion::Wander, ws_speed(0.5), 0, 0.),
         // Awake Guardians leave the dais and follow players around the hall (bBQRbAoRP_g t=345-440, HLraOCBJO94 t=638-656); sight and stop are reconstruction.
         0xd78 | 0xd79 => (
             Motion::Chase {
@@ -188,12 +188,15 @@ pub fn profile(kind: u16) -> Option<Profile> {
         // 6.9-7.2 tiles away (fzgFSFVN8nY 2012-08-10 t=95.00), so the trigger reaches about 7 tiles, not the 5 of a later comparator.
         0xd87 => (Motion::Stationary, 0., 900, 7.),
         ORYX => (Motion::Stationary, 0., 200, 25.),
+        // Before 30 % he "slowly wanders in the room" and "does not follow players" (Wild Shadow wiki 2012-06-14 "Wander Speed: Default",
+        // https://web.archive.org/web/20120614153530id_/http://forums.wildshadow.com/wiki/realm-mad-god/oryx-mad-god-2; wikiwiki.jp/rmd
+        // Oryx the Mad God 2). Release 7.0 server data (early 2013) gives a plain Wander at its default 0.4; the 8-tile leash around his
+        // spawn is an estimate that keeps him in his hall. World::finale_movement takes over from 30 %.
         ORYX2 => (
-            Motion::Chase {
-                sight: 25.,
-                stop: 3.,
+            Motion::WanderHome {
+                radius: ORYX2_LEASH,
             },
-            2.,
+            ws_speed(0.4),
             500,
             25.,
         ),
@@ -233,15 +236,18 @@ pub fn profile(kind: u16) -> Option<Profile> {
             12.,
         ),
         0xde1 | 0xde3 => (Motion::Wander, 2., 0, 0.),
-        0xde4 => (Motion::Stationary, 0., 1000, 3.),
+        // The Blaster only explodes (endgame_schedule); the 50 ms interval lets its schedule poll every tick.
+        0xde4 => (Motion::Stationary, 0., 50, 5.),
+        // Release 7.0 server data (early 2013): Follow range 0.25, speed 1.8 (9 tiles/s, default acquire 10); "the exploding scarabs can barely
+        // be outrun by a Max SPD Rogue" (Wild Shadow wiki, 2012-05-29: https://web.archive.org/web/20120529033331id_/http://forums.wildshadow.com/wiki/realm-mad-god/wine-cellar).
         0xde2 => (
             Motion::Chase {
                 sight: 10.,
-                stop: 0.,
+                stop: 0.25,
             },
-            6.,
-            1000,
-            4.,
+            ws_speed(1.8),
+            50,
+            0.5,
         ),
         0xdf2 => (Motion::Wander, 2., 800, 10.),
         _ => return None,
@@ -269,12 +275,65 @@ fn ring(index: u8, count: usize, heading: f32) -> Vec<(u8, f32)> {
         .collect()
 }
 
+/// Oryx the Mad God 2. Opening = Release 7.0 server data (early 2013) "minions" state; PrepareRage = its invulnerable "ByeByeMinions"
+/// (3 s) and "TimeToDie1" (7 s); Rage = "TimeToDie2".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OryxPhase {
     Opening,
     PrepareRage,
     Rage,
 }
+// He turns below 30 %: the 2012 taunts read "…26770…", then "Can't... keep... henchmen...", then "…22197…" (2Z5HScNcjsE 2012-08-18 t=405-425)
+// and "…23396…" just before it (5mbNBraHids 2012-09-23 t=280-284); Release 7.0 server data: hitpointsLessThan=".3".
+pub const ORYX2_RAGE_PERCENT: i64 = 30;
+/// "ByeByeMinions" lasts 3 s, "TimeToDie1" 7 s more; both invulnerable (Release 7.0 server data). The Japanese wiki also gives 10 s.
+pub const ORYX2_DISMISS_MS: u64 = 3000;
+pub const ORYX2_PREPARE_MS: u64 = 10_000;
+/// "Henchman of Oryx", maxChildren 3, cooldown 12 (Release 7.0 server data; Wild Shadow wiki 2012-06-14 "Max: 3, Cooldown: 12s").
+pub const ORYX2_HENCHMEN: usize = 3;
+pub const ORYX2_HENCHMAN_MS: u64 = 12_000;
+/// Henchmen that listen to his orders (FollowOrders, default acquire range 15) decay 0.4 s after the 30 % line.
+pub const ORYX2_ORDER_RANGE: f32 = 15.;
+pub const ORYX2_DECAY_MS: u64 = 400;
+/// Taunt every 20 s to the whole dungeon (TauntBehavior, broadcast="1"); the 2012 lines came 18-22 s apart (2Z5HScNcjsE t=205-467).
+pub const ORYX2_TAUNT_MS: u64 = 20_000;
+/// TimeToDie2 alternates "strafe" (Circle at 4 tiles, speed 0.8, 4.5 s) and "runaway" (KeepDistance 7, speed 0.6, 3 s); each strafe opens with a
+/// Weak spinner ring, so rings come every 7.5 s (2012: ≈7.7 s, 5mbNBraHids t=295-410).
+pub const ORYX2_STRAFE_MS: u64 = 4500;
+pub const ORYX2_CYCLE_MS: u64 = 7500;
+/// Six Monstrosity Scarab tosses every 2.4 s: 10.8 tiles out at 0/120/240°, 7.4 tiles out at 60/180/300° 1.2 s later.
+pub const ORYX2_TOSS_MS: u64 = 1200;
+/// The leash on his wander is an estimate (keeps him in his hall).
+pub const ORYX2_LEASH: f32 = 8.;
+/// Monstrosity Scarab: Decay after 5 s (Release 7.0 server data).
+pub const SCARAB_DECAY_MS: u64 = 5000;
+/// Release 7.0 server data string list "Oryx the Mad God 2", word for word as the 2012 chat shows them with his live HP
+/// (2Z5HScNcjsE 2012-08-18, o04wd2sAh5I 2012-09-23, FNMGUSDDsuw 2012-08-27).
+pub const ORYX2_TAUNTS: [&str; 5] = [
+    "Pathetic mortals! I have {} hitpoints!",
+    "Foolish humans! My {} hitpoints give me strength!",
+    "I have {} hitpoints and I shall annihilate you!",
+    "Miniscule worms!  I still have {} hitpoints!",
+    "Galactic serfs!  Cower before my {} hitpoints!",
+];
+pub const ORYX2_DISMISS: &str = "Can't... keep... henchmen... alive... anymore! ARGHHH!!!";
+pub const ORYX2_DEATH: &str = "You puny mortals!  I....shall....return....!";
+pub fn oryx2_taunt(hp: i32, rng: &mut impl rand::Rng) -> String {
+    ORYX2_TAUNTS[rng.gen_range(0..ORYX2_TAUNTS.len())].replace("{}", &hp.to_string())
+}
+/// Henchman MakeMinions groups (Release 7.0 server data, early 2013): each Henchman keeps one of each kind of its group, cooldown 7 s.
+pub const HENCHMAN_GROUPS: [[u16; 3]; 4] = [
+    [0xde0, 0xde3, 0xde1],
+    [0xde0, 0xdf1, 0xde1],
+    [0xde0, 0xde3, 0xdf2],
+    [0xdf2, 0xdf1, 0xde1],
+];
+pub const HENCHMAN_SUMMON_MS: u64 = 7000;
+/// Henchman orders: "protect" (Orbit Oryx at 4.5 tiles, speed 1) for 2.5 s, then "go_anywhere" (Follow within 11 tiles to 4, speed 0.6; Wander
+/// 1.1) for 2 s. Henchmen stood 2-6 tiles around him in 2012 (pdfr0HKrnsg 2012-09-27 t=125.8-126.0).
+pub const HENCHMAN_PROTECT_MS: u64 = 2500;
+pub const HENCHMAN_CYCLE_MS: u64 = 4500;
+pub const HENCHMAN_ORBIT: f32 = 4.5;
 #[derive(Clone, Copy, Debug)]
 pub struct Wave {
     pub kind: u16,
@@ -287,6 +346,10 @@ pub struct BossFacts {
     pub changed: bool,
     pub invulnerable: bool,
     pub waves: Vec<Wave>,
+    /// A line for the players who can see him (Say on entering "ByeByeMinions").
+    pub say: Option<&'static str>,
+    /// His Henchmen decay: the "ByeByeMinions" Order runs for the whole state.
+    pub dismiss: bool,
 }
 #[derive(Default, Clone)]
 pub struct BossBrain {
@@ -312,36 +375,35 @@ impl BossBrain {
             "Oryx phase clock regressed"
         );
         self.last_elapsed = Some(elapsed);
-        if hp <= max_hp / 5 {
+        if i64::from(hp) * 100 < i64::from(max_hp) * ORYX2_RAGE_PERCENT {
             self.rage_at.get_or_insert(elapsed);
         }
-        let phase = if let Some(start) = self.rage_at {
-            ensure!(elapsed >= start, "Oryx 2 phase clock regressed");
-            if elapsed - start < 10_000 {
-                OryxPhase::PrepareRage
-            } else {
-                OryxPhase::Rage
-            }
-        } else {
-            OryxPhase::Opening
+        let age = self.rage_at.map(|start| elapsed.saturating_sub(start));
+        let phase = match age {
+            Some(age) if age < ORYX2_PREPARE_MS => OryxPhase::PrepareRage,
+            Some(_) => OryxPhase::Rage,
+            None => OryxPhase::Opening,
         };
         let changed = self.phase != Some(phase);
         self.phase = Some(phase);
         let mut waves = vec![];
+        // He keeps up to three Henchmen of his own and replaces losses every 12 s; they never time out.
         if elapsed >= self.next_summon && phase == OryxPhase::Opening {
             waves.push(Wave {
                 kind: 0x944,
-                count: 5,
-                radius: 3.,
-                lifetime: 60_000,
+                count: ORYX2_HENCHMEN,
+                radius: 1.,
+                lifetime: u64::MAX,
             });
-            self.next_summon = elapsed + 5000;
+            self.next_summon = elapsed + ORYX2_HENCHMAN_MS;
         }
         Ok(BossFacts {
             phase,
             changed,
             invulnerable: phase == OryxPhase::PrepareRage,
             waves,
+            say: (changed && phase == OryxPhase::PrepareRage).then_some(ORYX2_DISMISS),
+            dismiss: age.is_some_and(|age| age < ORYX2_DISMISS_MS),
         })
     }
 }
@@ -387,6 +449,10 @@ pub struct GuardianClock {
 /// Engine speed for a measured ground speed: an NPC moves `speed / 1.5` tiles per second (World::npc_step, charge_goal).
 pub const fn tiles_per_s(measured: f32) -> f32 {
     measured * 1.5
+}
+/// Engine speed for a Release 7.0 server-data speed: behaviors move `speed * 5` tiles per second (behavior.cc `MoveToward(…, speed_ * dt * 5)`).
+pub const fn ws_speed(xml: f32) -> f32 {
+    tiles_per_s(xml * 5.)
 }
 // Movement measured from the never-rotated 123.5.1 minimap (4 px per tile) in HLraOCBJO94, bBQRbAoRP_g and wpi7Ff-mOD4.
 // Runs always go to fixed points (core, ring points, side walls, dais) at ≈10 tiles/s (7-13); the core and wall runs end before the first shot.
@@ -668,7 +734,7 @@ pub fn attacks(kind: u16, hp: i32, max_hp: i32, heading: f32, elapsed: u64) -> V
         return schedule.snapshot(heading);
     }
     match kind {
-        0x669 | 0x67e..=0x682 | 0xd84 | 0xde2 | 0xdf2 => vec![(0, heading)],
+        0x669 | 0x67e..=0x682 | 0xd84 => vec![(0, heading)],
         // 18 Quiet shots before the 2017-06-20 note "Projectile Amount: 18 -> 15": https://www.realmeye.com/wiki/release-history-2017
         0xd87 => ring(0, 18, 0.),
         0x67d if elapsed % 10_000 < 5000 => fan(10, 3, 10., heading),
@@ -685,8 +751,9 @@ pub fn attacks(kind: u16, hp: i32, max_hp: i32, heading: f32, elapsed: u64) -> V
                 vec![(1, heading)]
             }
         }
+        // World::npc_attack_schedule runs his phases; this fallback only knows the HP side of them.
         ORYX2 => oryx2_attacks(
-            if hp <= max_hp / 5 {
+            if i64::from(hp) * 100 < i64::from(max_hp) * ORYX2_RAGE_PERCENT {
                 OryxPhase::Rage
             } else {
                 OryxPhase::Opening
@@ -694,8 +761,7 @@ pub fn attacks(kind: u16, hp: i32, max_hp: i32, heading: f32, elapsed: u64) -> V
             elapsed,
             heading,
         ),
-        0xde4 => fan(0, 5, 7., heading),
-        0xde0 => (0..5).map(|i| (i, heading + i as f32 * TAU / 5.)).collect(),
+        // Abomination, Monstrosity Scarab, Aberrant Blaster and Vintner fire from endgame_schedule.
         _ => panic!("endgame attack requested for unselected object {kind:#x}"),
     }
 }
@@ -725,6 +791,20 @@ pub fn validate_kind(content: &Content, kind: u16) -> Result<()> {
             }
         }
         return Ok(());
+    }
+    if kind == ORYX2 {
+        for phase in [OryxPhase::Opening, OryxPhase::PrepareRage, OryxPhase::Rage] {
+            for age in (0..2 * ORYX2_CYCLE_MS).step_by(50) {
+                for (index, angle) in
+                    crate::encounter::attacks::oryx2_schedule(phase, age).snapshot(0.)
+                {
+                    ensure!(
+                        angle.is_finite() && object.projectiles.contains_key(&index),
+                        "Oryx 2 {phase:?} emits absent selected projectile {index}"
+                    );
+                }
+            }
+        }
     }
     for hp in [object.hp, object.hp / 2, (object.hp / 10).max(1)] {
         for elapsed in (0..110_000).step_by(100) {
@@ -814,51 +894,42 @@ pub fn summons(kind: u16) -> &'static [Wave] {
             radius: 0.5,
             lifetime: 60_000,
         }],
+        // Every Henchman keeps one of each kind of its HENCHMAN_GROUPS entry (World::finale_mechanics picks the group). Release 7.0 server data
+        // (early 2013) MakeMinions: maxChildren 1, cooldown 7, no lifetime; the Wild Shadow wiki (2012-05-19) lists Abomination, Aberrant and
+        // Monstrosity, the Japanese wiki also Vintner and Bile: https://web.archive.org/web/20120519020735id_/http://forums.wildshadow.com/wiki/realm-mad-god/henchman-oryx
         0x944 => &[
             Wave {
                 kind: 0xdf2,
                 count: 1,
-                radius: 2.,
-                lifetime: 60_000,
+                radius: 1.,
+                lifetime: u64::MAX,
             },
             Wave {
                 kind: 0xde0,
                 count: 1,
-                radius: 2.,
-                lifetime: 60_000,
+                radius: 1.,
+                lifetime: u64::MAX,
             },
             Wave {
                 kind: 0xde1,
                 count: 1,
-                radius: 2.,
-                lifetime: 60_000,
+                radius: 1.,
+                lifetime: u64::MAX,
             },
             Wave {
                 kind: 0xde3,
                 count: 1,
-                radius: 2.,
-                lifetime: 60_000,
+                radius: 1.,
+                lifetime: u64::MAX,
             },
-            // Henchman spawns Bile (period JP wiki): https://web.archive.org/web/20261025114348/https://wikiwiki.jp/rmd/Wine%20Cellar
             Wave {
                 kind: 0xdf1,
                 count: 1,
-                radius: 2.,
-                lifetime: 60_000,
+                radius: 1.,
+                lifetime: u64::MAX,
             },
         ],
-        0xde1 => &[Wave {
-            kind: 0xde2,
-            count: 1,
-            radius: 1.,
-            lifetime: 10_000,
-        }],
-        0xde3 => &[Wave {
-            kind: 0xde4,
-            count: 1,
-            radius: 5.,
-            lifetime: 10_000,
-        }],
+        // Monstrosities shoot Scarabs and Aberrants toss Blasters at players (World::finale_mechanics).
         kind if ROSTER.contains(&kind) => &[],
         _ => panic!("summons requested for unselected endgame object {kind:#x}"),
     }
@@ -933,12 +1004,10 @@ pub(crate) fn loot(kind: u16) -> &'static [(f64, crate::loot::Pick)] {
         0x66a => &[(0.03, Item(0xa1c))],
         0x66b => &[(0.03, Item(0xa17)), (0.02, Item(0xa0a))],
         // Insect Minions, Haunted Armor and the Guardian Sword dropped nothing in 2012 footage.
-        0x67e..=0x682
-        | 0xd7f
-        | 0xd81..=0xd84
-        | 0x944
-        | 0xde0
-        | 0xdf2 => &[(0.03, Item(0xa22)), (0.02, Item(0xa23))],
+        0x67e..=0x682 | 0xd7f | 0xd81..=0xd84 => &[(0.03, Item(0xa22)), (0.02, Item(0xa23))],
+        // Cellar minions drop only owner-only bags: equipment and wines (crate::loot::fauna_private_table). Neither the 2012 Wild Shadow
+        // pages nor Release 7.0 server data give them Health or Magic potions.
+        0x944 | 0xde0 | 0xdf2 => &[],
         0x67d
         | 0xd70
         | 0xd71
@@ -1005,4 +1074,299 @@ pub fn validate(content: &Content) -> Result<()> {
         "Incantation activation contract mismatch"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod oryx2_tests {
+    use super::*;
+    use crate::encounter::attacks::{Aim, Attack, endgame_schedule, oryx2_schedule};
+
+    fn degrees(attack: &Attack) -> Vec<i32> {
+        let Aim::Fixed(at) = attack.aim else {
+            panic!("ring must be fixed")
+        };
+        let mut out: Vec<_> = attack
+            .shots(0, at)
+            .into_iter()
+            .map(|(_, a)| (a.to_degrees().round() as i32).rem_euclid(360))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn oryx2_turns_below_thirty_percent_dismisses_henchmen_and_stays_invulnerable_ten_seconds() {
+        let mut brain = BossBrain::default();
+        let opening = brain.update(ORYX2, 22_500, 75_000, 0).unwrap();
+        assert_eq!(opening.phase, OryxPhase::Opening);
+        assert!(!opening.invulnerable && !opening.dismiss && opening.say.is_none());
+        // Up to three Henchmen of his own, never timing out, replaced every 12 s.
+        assert_eq!(opening.waves.len(), 1);
+        let wave = opening.waves[0];
+        assert_eq!((wave.kind, wave.count, wave.lifetime), (0x944, 3, u64::MAX));
+        assert!(
+            brain
+                .update(ORYX2, 22_500, 75_000, 11_950)
+                .unwrap()
+                .waves
+                .is_empty()
+        );
+        assert_eq!(
+            brain
+                .update(ORYX2, 22_500, 75_000, 12_000)
+                .unwrap()
+                .waves
+                .len(),
+            1
+        );
+        let turn = brain.update(ORYX2, 22_499, 75_000, 13_000).unwrap();
+        assert_eq!(turn.phase, OryxPhase::PrepareRage);
+        assert!(turn.changed && turn.invulnerable && turn.dismiss);
+        assert_eq!(turn.say, Some(ORYX2_DISMISS));
+        assert!(turn.waves.is_empty());
+        let later = brain.update(ORYX2, 22_000, 75_000, 15_950).unwrap();
+        assert!(later.dismiss && later.say.is_none() && later.invulnerable);
+        let quiet = brain.update(ORYX2, 22_000, 75_000, 16_000).unwrap();
+        assert!(!quiet.dismiss && quiet.invulnerable);
+        assert!(
+            brain
+                .update(ORYX2, 22_000, 75_000, 22_950)
+                .unwrap()
+                .invulnerable
+        );
+        let rage = brain.update(ORYX2, 20_000, 75_000, 23_000).unwrap();
+        assert_eq!(rage.phase, OryxPhase::Rage);
+        assert!(!rage.invulnerable && rage.waves.is_empty());
+        // Healing back above 30 % does not undo it.
+        assert_eq!(
+            brain.update(ORYX2, 75_000, 75_000, 40_000).unwrap().phase,
+            OryxPhase::Rage
+        );
+    }
+
+    #[test]
+    fn oryx2_taunts_use_the_release_lines_with_his_hp() {
+        let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+        let line = oryx2_taunt(54_385, &mut rng);
+        assert!(line.contains("54385 hitpoints"), "{line}");
+        assert!(ORYX2_TAUNTS.iter().all(|t| t.contains("{} hitpoints")));
+        assert_eq!(
+            ORYX2_DISMISS,
+            "Can't... keep... henchmen... alive... anymore! ARGHHH!!!"
+        );
+    }
+
+    #[test]
+    fn oryx2_schedules_follow_the_phase_tables() {
+        // Six aimed volleys in every phase: (projectile, count, interval, range).
+        let aimed = [
+            (1, 3, 800, 12.),
+            (2, 3, 800, 6.),
+            (3, 2, 1000, 13.),
+            (4, 3, 1200, 14.),
+            (5, 2, 800, 11.),
+            (6, 3, 1500, 10.),
+        ];
+        for phase in [OryxPhase::Opening, OryxPhase::PrepareRage, OryxPhase::Rage] {
+            let s = oryx2_schedule(phase, 0);
+            assert_eq!(s.state, phase as u64);
+            for (attack, (projectile, count, interval, range)) in s.attacks.iter().zip(aimed) {
+                assert!(
+                    matches!(attack.action, crate::encounter::attacks::Action::Shoot { projectile: p, .. } if p == projectile)
+                );
+                assert!(matches!(attack.aim, Aim::Target));
+                assert_eq!(
+                    (attack.count, attack.interval, attack.range),
+                    (count, Some(interval), range)
+                );
+                assert!((attack.gap.to_degrees() - 9.).abs() < 1e-4);
+            }
+        }
+        let opening = oryx2_schedule(OryxPhase::Opening, 0);
+        let rings: Vec<_> = opening.attacks[6..].iter().collect();
+        assert_eq!(rings.len(), 2);
+        let mut bolts: Vec<_> = rings.iter().flat_map(|r| degrees(r)).collect();
+        bolts.sort();
+        assert_eq!(
+            bolts,
+            [
+                0, 20, 45, 65, 90, 110, 135, 155, 180, 200, 225, 245, 270, 290, 315, 335
+            ]
+        );
+        assert!(
+            rings
+                .iter()
+                .all(|r| r.interval == Some(1600) && r.delay == 0)
+        );
+        let prepare = oryx2_schedule(OryxPhase::PrepareRage, 0);
+        let timeline: Vec<_> = prepare.attacks[6..]
+            .iter()
+            .map(|a| (a.count, a.delay, a.interval))
+            .collect();
+        assert_eq!(
+            timeline,
+            [
+                (8, 0, None),
+                (8, 1800, None),
+                (36, 3000, None),
+                (36, 3600, None),
+                (9, 3800, Some(1600)),
+                (9, 4600, Some(1600))
+            ]
+        );
+        assert_eq!(
+            degrees(&prepare.attacks[8]),
+            (0..36).map(|k| k * 10).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            degrees(&prepare.attacks[9]),
+            (0..36).map(|k| k * 10 + 5).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            degrees(&prepare.attacks[10]),
+            (0..9).map(|k| k * 40).collect::<Vec<_>>()
+        );
+        let rage = oryx2_schedule(OryxPhase::Rage, 0);
+        let timeline: Vec<_> = rage.attacks[6..]
+            .iter()
+            .map(|a| (a.count, a.delay, a.interval))
+            .collect();
+        assert_eq!(
+            timeline,
+            [
+                (9, 0, Some(1600)),
+                (9, 800, Some(1600)),
+                (36, 600, Some(ORYX2_CYCLE_MS))
+            ]
+        );
+        assert_eq!(
+            degrees(&rage.attacks[7]),
+            (0..9).map(|k| k * 40 + 20).collect::<Vec<_>>()
+        );
+        // Spinners only after 30 %.
+        let spinners = |s: &crate::encounter::attacks::Schedule| {
+            s.attacks.iter().any(|a| {
+                matches!(
+                    a.action,
+                    crate::encounter::attacks::Action::Shoot {
+                        projectile: 13 | 14,
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(!spinners(&opening) && spinners(&prepare) && spinners(&rage));
+    }
+
+    #[test]
+    fn cellar_minion_schedules_and_speeds_follow_release_seven() {
+        let abomination = endgame_schedule(0xde0, 1000, 1000, 0).unwrap();
+        assert_eq!(
+            abomination
+                .attacks
+                .iter()
+                .map(|a| a.count)
+                .collect::<Vec<_>>(),
+            [3, 5, 7, 5, 3]
+        );
+        assert!(abomination.attacks.iter().all(|a| a.interval == Some(3000)
+            && a.range == 6.
+            && (a.gap.to_degrees() - 9.).abs() < 1e-4));
+        assert_eq!(abomination.snapshot(0.).len(), 23);
+        let scarab = endgame_schedule(0xde2, 200, 200, 0).unwrap();
+        assert_eq!(scarab.attacks.len(), 1);
+        assert_eq!(
+            (scarab.attacks[0].count, scarab.attacks[0].range),
+            (12, 0.5)
+        );
+        let blaster = endgame_schedule(0xde4, 100, 100, 0).unwrap();
+        let mut arc: Vec<_> = blaster.attacks[0]
+            .shots(0, 0.)
+            .into_iter()
+            .map(|(_, a)| a.to_degrees().round() as i32)
+            .collect();
+        arc.sort();
+        assert_eq!(arc, [-30, -20, -10, 0, 10, 20]);
+        assert_eq!(
+            (blaster.attacks[0].delay, blaster.attacks[0].range),
+            (500, 5.)
+        );
+        let henchman = endgame_schedule(0x944, 4000, 4000, 0).unwrap();
+        assert_eq!(
+            henchman
+                .attacks
+                .iter()
+                .map(|a| (a.count, a.interval, a.range))
+                .collect::<Vec<_>>(),
+            [(1, Some(1500), 12.), (3, Some(1000), 12.)]
+        );
+        let vintner = endgame_schedule(0xdf2, 1500, 1500, 0).unwrap();
+        assert_eq!(
+            vintner.attacks.iter().map(|a| a.delay).collect::<Vec<_>>(),
+            [0, 200, 400]
+        );
+        // Engine speed is tiles/s × 1.5; Release 7.0 speeds are × 5.
+        assert!((profile(0xde2).unwrap().speed / 1.5 - 9.).abs() < 1e-4);
+        assert!((profile(ORYX2).unwrap().speed / 1.5 - 2.).abs() < 1e-4);
+        assert!(matches!(
+            profile(ORYX2).unwrap().motion,
+            Motion::WanderHome { .. }
+        ));
+    }
+
+    #[test]
+    fn henchmen_summon_their_group_forever_and_cellar_minions_drop_wines_privately() {
+        use crate::loot::{POTIONS, Pick};
+        let kinds: Vec<_> = summons(0x944).iter().map(|w| w.kind).collect();
+        for group in HENCHMAN_GROUPS {
+            assert!(group.iter().all(|kind| kinds.contains(kind)));
+        }
+        assert!(
+            summons(0x944)
+                .iter()
+                .all(|w| w.count == 1 && w.lifetime == u64::MAX)
+        );
+        assert!(summons(0xde1).is_empty() && summons(0xde3).is_empty());
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        let wines: BTreeSet<u16> = (0xb34..=0xb3d).collect();
+        for kind in [0x944, 0xde0, 0xde1, 0xde3, 0xdf1, 0xdf2] {
+            assert!(loot(kind).is_empty(), "{kind:#x} has a public table");
+            let private = crate::loot::fauna_private_table(kind);
+            let wine = private
+                .iter()
+                .find(|(_, pick)| matches!(pick, Pick::Tier(3, slots) if *slots == POTIONS))
+                .unwrap_or_else(|| panic!("{kind:#x} drops no wine"));
+            let Pick::Tier(tier, slots) = wine.1 else {
+                unreachable!()
+            };
+            let candidates: BTreeSet<u16> = content
+                .objects
+                .values()
+                .filter(|o| o.tier == Some(tier) && slots.contains(&o.slot_type))
+                .map(|o| o.kind)
+                .collect();
+            assert_eq!(candidates, wines);
+            crate::loot::validate(&content, kind).unwrap();
+        }
+        assert_eq!(crate::loot::fauna_private_table(0x944).len(), 9);
+        for kind in [0xde2, 0xde4, 0xdf0] {
+            assert!(loot(kind).is_empty() && crate::loot::fauna_private_table(kind).is_empty());
+        }
+    }
+
+    #[test]
+    fn oryx2_shots_stop_at_barrels_in_the_selected_client() {
+        // "Oryx 2 can now shoot through barrels" came with Release 7 (2012-12-11); the 123.5.1 client has no PassesCover on his shots.
+        let content = Content::load(std::path::Path::new("data")).unwrap();
+        assert!(
+            content.objects[&ORYX2]
+                .projectiles
+                .values()
+                .all(|p| !p.passes_cover)
+        );
+        let barrel = &content.objects[&0xde5];
+        assert!(barrel.occupy_square && barrel.hp == 3000);
+        let spill = &content.objects[&0xde6];
+        assert!(!spill.enemy && !spill.occupy_square && spill.projectiles.is_empty());
+    }
 }

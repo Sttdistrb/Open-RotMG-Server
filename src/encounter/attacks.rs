@@ -882,9 +882,27 @@ pub(crate) fn endgame_schedule(kind: u16, hp: i32, max_hp: i32, elapsed: u64) ->
         0xdf0 => vec![fan(0, 1, 0., 1, 0.).fixed(0.).once()],
         // A landed Quiet Bomb rests 0.8 s, then fires one circle of 18 Mute Spells (7 instances, e.g. bBQRbAoRP_g 2012-04-01 t=256.4; HLraOCBJO94 t=616.2-617.0).
         0xd86 => vec![ring(0, 18, 1, 0.).fixed(0.).delay(800).once()],
+        // Release 7.0 server data (early 2013) for the Wine Cellar. Henchman: a predicted Confusarang every 1.5 s and three Blue Bolts
+        // 9° apart every second (Shoot defaults), both within 12 tiles.
         0x944 => vec![
-            fan(0, 1, 0., 1500, 8.).chance(1.),
-            fan(1, 3, 20., 1500, 8.).delay(500),
+            fan(0, 1, 0., 1500, 12.).chance(1.),
+            fan(1, 3, 9., 1000, 12.),
+        ],
+        // Abomination: five Shoots fired together every 3 s within 6 tiles, 3/5/7/5/3 Red Fire 9° apart, 23 in all (the Wild Shadow wiki
+        // lists the same five attacks: https://web.archive.org/web/20120519020730id_/http://forums.wildshadow.com/wiki/realm-mad-god/abomination-oryx).
+        0xde0 => [(0, 3), (1, 5), (2, 7), (3, 5), (4, 3)]
+            .into_iter()
+            .map(|(index, n)| fan(index, n, 9., 3000, 6.))
+            .collect(),
+        // Monstrosity Scarab: Explode, a 12-shot ring from the player's bearing once one is within 0.5 tiles; then it is gone (World::emit_enemy_shots).
+        0xde2 => vec![ring(0, 12, 50, 0.5)],
+        // Aberrant Blaster: Explode after 0.5 s, six Red Fire 10° apart over a 60° arc that starts 30° left of a player within 5 tiles.
+        0xde4 => vec![fan(0, 6, 10., 50, 5.).offset(-5.).delay(500)],
+        // Vintner: three single Wine Bombs on consecutive 0.2 s server ticks (predictive 1, 0.6, 1), then 0.8 s waiting, within 10 tiles.
+        0xdf2 => vec![
+            fan(0, 1, 0., 1400, 10.).chance(1.),
+            fan(0, 1, 0., 1400, 10.).chance(0.6).delay(200),
+            fan(0, 1, 0., 1400, 10.).chance(1.).delay(400),
         ],
         _ => return None,
     };
@@ -894,37 +912,53 @@ pub(crate) fn endgame_schedule(kind: u16, hp: i32, max_hp: i32, elapsed: u64) ->
         attacks,
     })
 }
+/// Oryx the Mad God 2 by phase (endgame::BossBrain); `age` runs from the phase start. Fixed angles are world degrees, as in Release 7.0
+/// server data (early 2013) "auto" Shoots.
 pub(crate) fn oryx2_schedule(phase: crate::endgame::OryxPhase, age: u64) -> Schedule {
-    use crate::endgame::OryxPhase;
+    use crate::endgame::{ORYX2_CYCLE_MS, OryxPhase};
     let fan = Attack::fan;
-    if phase == OryxPhase::PrepareRage {
-        return Schedule {
-            state: 1,
-            age,
-            attacks: vec![
-                fan(13, 1, 0., 4000, 0.).fixed(0.).delay(4000),
-                fan(14, 1, 0., 4000, 0.)
-                    .fixed(30f32.to_radians())
-                    .delay(4000),
-            ],
-        };
-    }
-    assert!(
-        matches!(phase, OryxPhase::Opening | OryxPhase::Rage),
-        "invalid Oryx2 attack phase"
-    );
-    let mut attacks = vec![Attack::ring(0, 8, 1500, 25.)];
-    attacks.extend(
-        [(1, 3), (2, 3), (3, 2), (4, 3), (5, 2), (6, 3)]
-            .into_iter()
-            .map(|(index, n)| fan(index, n, 10., 1000, 25.)),
-    );
-    if phase == OryxPhase::Rage {
-        attacks.push(fan(13, 1, 0., 50, 25.).delay(8000).once());
-        attacks.push(fan(14, 1, 0., 50, 25.).delay(8500).once());
+    let ring = |projectile: u8, count: usize, interval: u64, at: f32| {
+        Attack::ring(projectile, count, interval, 0.).fixed(at.to_radians())
+    };
+    // Aimed volleys in every state, each within its own range, 9° apart: Green ×3 (Slowed, predictive 0.25) and Blade ×3 every 0.8 s, Purple
+    // ×2 every 1 s, Blue ×3 every 1.2 s, Grey ×2 every 0.8 s, Red ×3 every 1.5 s. The counts are those of the 2012 Wild Shadow wiki
+    // (https://web.archive.org/web/20120614153530id_/http://forums.wildshadow.com/wiki/realm-mad-god/oryx-mad-god-2) and of 2012 footage
+    // (5mbNBraHids 2012-09-23 t=295.1: Green ×3 and Purple ×2 leaving him).
+    let mut attacks = vec![
+        fan(1, 3, 9., 800, 12.).chance(0.25),
+        fan(2, 3, 9., 800, 6.),
+        fan(3, 2, 9., 1000, 13.),
+        fan(4, 3, 9., 1200, 14.),
+        fan(5, 2, 9., 800, 11.),
+        fan(6, 3, 9., 1500, 10.),
+    ];
+    match phase {
+        // Two Fire Bolt rings of 8, at 0° and 20°. Release 7.0 server data staggers them 1.5 s apart every 3 s; 2012 footage shows both at once
+        // (≈16 bolts 20-27° apart) every ≈1.6 s (pdfr0HKrnsg 2012-09-27 t=124.9, 129.7, 131.2), so the 2012 timing is kept.
+        OryxPhase::Opening => {
+            attacks.push(ring(0, 8, 1600, 0.));
+            attacks.push(ring(0, 8, 1600, 20.));
+        }
+        // ByeByeMinions (0-3 s): the 8-rings at 0° and then 20° 1.8 s later. TimeToDie1 (3-10 s): 36 Quiet spinners 10° apart at 3.0 s, 36
+        // Weak spinners offset 5° at 3.6 s, then rings of nine 40° apart at 0° from 3.8 s and at 20° from 4.6 s, each every 1.6 s.
+        OryxPhase::PrepareRage => attacks.extend([
+            ring(0, 8, 1, 0.).once(),
+            ring(0, 8, 1, 20.).delay(1800).once(),
+            ring(13, 36, 1, 0.).delay(3000).once(),
+            ring(14, 36, 1, 5.).delay(3600).once(),
+            ring(0, 9, 1600, 0.).delay(3800),
+            ring(0, 9, 1600, 20.).delay(4600),
+        ]),
+        // TimeToDie2: rings of nine at 0° and 20°, 0.8 s apart, every 1.6 s (2012: a burst every ≈0.8 s, 5mbNBraHids t=383-391), and a Weak
+        // spinner ring 0.6 s into every strafe (2012: rings every ≈7.7 s, 5mbNBraHids t=295-410).
+        OryxPhase::Rage => attacks.extend([
+            ring(0, 9, 1600, 0.),
+            ring(0, 9, 1600, 20.).delay(800),
+            ring(14, 36, ORYX2_CYCLE_MS, 5.).delay(600),
+        ]),
     }
     Schedule {
-        state: if phase == OryxPhase::Rage { 2 } else { 0 },
+        state: phase as u64,
         age,
         attacks,
     }
