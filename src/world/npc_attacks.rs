@@ -175,6 +175,14 @@ impl World {
                 age,
             )));
         }
+        if crate::dungeon::manor::ROSTER.contains(&e.kind) {
+            // Ruthven and the Armor Guard keep their state in `stage`, entered at `activated`.
+            return Ok(Some(attacks::manor_schedule(
+                e.kind,
+                e.stage.unwrap_or(0),
+                elapsed,
+            )));
+        }
         if crate::dungeon::jungle::ROSTER.contains(&e.kind) {
             return Ok(Some(self.jungle_schedule(id)?));
         }
@@ -408,17 +416,23 @@ impl World {
                 Aim::Target => {
                     let Some(target) = target.filter(|p| {
                         let distance = pos.distance(*p);
-                        if self.entities[&id].kind == 0x646
+                        (if self.entities[&id].kind == 0x646
                             || self.entities[&id].kind == 0x651 && self.name != "Abyss of Demons"
                         {
                             distance < attack.range
                         } else {
                             distance <= attack.range
-                        }
+                        }) && (!attack.sight || self.clear_line(pos, *p))
                     }) else {
                         continue;
                     };
-                    (target.y - pos.y).atan2(target.x - pos.x)
+                    let aim = match attack.predict {
+                        Prediction::Ahead(chance) if self.rng.gen_bool(chance) => {
+                            self.lead_point(target)
+                        }
+                        _ => target,
+                    };
+                    (aim.y - pos.y).atan2(aim.x - pos.x)
                 }
             };
             match attack.action {
@@ -442,7 +456,7 @@ impl World {
                     };
                     let mut volley = attack.shots(projectile, heading);
                     let factor = match attack.predict {
-                        Prediction::None => 0.,
+                        Prediction::None | Prediction::Ahead(_) => 0.,
                         Prediction::Lead(factor) => factor,
                         Prediction::Chance(chance) => {
                             if self.rng.gen_bool(chance) {
@@ -484,5 +498,42 @@ impl World {
             );
         }
         Ok(shots)
+    }
+    /// Where Release 7.0 `predictive` aims: the player's position plus 4 server ticks (0.8 s) of his last motion. A decoy, or a
+    /// player who has not moved for 200 ms, is not led.
+    pub(super) fn lead_point(&self, target: Pos) -> Pos {
+        let velocity = self
+            .players
+            .values()
+            .find(|p| p.pos.x == target.x && p.pos.y == target.y)
+            .filter(|p| self.now.saturating_sub(p.motion.at) <= 200)
+            .map_or(Pos { x: 0., y: 0. }, |p| p.motion.velocity);
+        Pos {
+            x: target.x + velocity.x * crate::encounter::attacks::AHEAD_S,
+            y: target.y + velocity.y * crate::encounter::attacks::AHEAD_S,
+        }
+    }
+    /// No void tile or sight-blocking object (wall, pillar, shelf) between `a` and `b`, sampled every 0.25 tiles (Release 7.0 dungeons
+    /// let targeted shots and tosses fire only with line of sight).
+    pub(super) fn clear_line(&self, a: Pos, b: Pos) -> bool {
+        let steps = (a.distance(b) / 0.25).ceil().max(1.) as usize;
+        let (from, to) = (
+            (a.x.floor() as i32, a.y.floor() as i32),
+            (b.x.floor() as i32, b.y.floor() as i32),
+        );
+        (0..=steps).all(|i| {
+            let t = i as f32 / steps as f32;
+            let p = Pos {
+                x: a.x + (b.x - a.x) * t,
+                y: a.y + (b.y - a.y) * t,
+            };
+            let cell = (p.x.floor() as i32, p.y.floor() as i32);
+            cell == from
+                || cell == to
+                || self.map.cell(p.x, p.y).is_some_and(|c| c.ground != 0xff)
+                    && !self
+                        .entities_at(p)
+                        .any(|e| self.content.objects[&e.kind].blocks_sight)
+        })
     }
 }

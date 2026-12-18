@@ -186,6 +186,8 @@ pub struct EntityData {
     #[serde(skip)]
     tomb: Option<tomb::State>,
     #[serde(skip)]
+    manor: Option<manor::Brain>,
+    #[serde(skip)]
     follow_remaining: u64,
     #[serde(skip)]
     strict_initialized: bool,
@@ -238,6 +240,7 @@ impl std::fmt::Debug for Entity {
         out.field("motion", &self.motion);
         out.field("following", &self.following);
         out.field("tomb", &self.tomb);
+        out.field("manor", &self.manor);
         out.field("charge", &self.charge);
         out.field("script", &self.script);
         out.field("last_step", &self.last_step);
@@ -2987,6 +2990,7 @@ impl World {
                             following: Following::Unknown,
                             lair_escort: None,
                             tomb: tomb::State::for_kind(kind),
+                            manor: None,
                             follow_remaining: 0,
                             strict_initialized: false,
                             charge: None,
@@ -3369,6 +3373,7 @@ impl World {
                     following: Following::Unknown,
                     lair_escort: None,
                     tomb: tomb::State::for_kind(kind),
+                    manor: None,
                     follow_remaining: 0,
                     strict_initialized: false,
                     charge: None,
@@ -6909,6 +6914,13 @@ impl World {
                 | crate::dungeon::manor::CHASER
                 | crate::dungeon::manor::DECOY
                 | 0x1727 => 20.,
+                // Ruthven wakes at 9 tiles, then follows players through his bat forms (Charge within 12 of a 15-tile leash).
+                crate::dungeon::manor::BOSS if entity.activated.is_none() => {
+                    crate::dungeon::manor::WAKE
+                }
+                crate::dungeon::manor::BOSS => 20.,
+                // Hellhounds lock on within 16 tiles.
+                0x172b => 16.,
                 crate::dungeon::snake::GUARD | crate::dungeon::snake::DART => 25.,
                 kind if crate::dungeon::tomb::contains(kind) => 30.,
                 0x953 | 0x954 => 6.,
@@ -6957,7 +6969,11 @@ impl World {
                 };
             let nearby = seen
                 .iter()
-                .any(|(p, ..)| pos.distance(*p) < simulation_radius);
+                .any(|(p, ..)| pos.distance(*p) < simulation_radius)
+                // Lord Ruthven also wakes once he has lost 0.5 % of his HP (Release 7.0 server data (early 2013),
+                // manorOfTheImmortals.xml "Lord Ruthven" state Ini).
+                || kind == crate::dungeon::manor::BOSS
+                    && entity.hp * 1000 < self.content.objects[&kind].hp * 995;
             let persistent_clock = (crate::dungeon::manor::ROSTER.contains(&kind)
                 || kind == 0x925
                 || kind == 0xd64

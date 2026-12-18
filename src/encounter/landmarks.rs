@@ -402,7 +402,7 @@ mod tests {
                 match attack.predict {
                     Prediction::None => factor == 0.,
                     Prediction::Lead(actual) => actual == factor,
-                    Prediction::Chance(_) => false,
+                    Prediction::Chance(_) | Prediction::Ahead(_) => false,
                 },
                 "{kind:#x}"
             );
