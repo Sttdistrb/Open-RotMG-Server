@@ -7748,6 +7748,11 @@ impl World {
     }
     pub fn step(&mut self) {
         let started = crate::performance::Measure::start();
+        if std::env::var_os("OPENROTMG_VIDEO_GOD").is_some() {
+            for p in self.players.values_mut() {
+                p.statuses.insert(crate::condition::INVINCIBLE, (0, u64::MAX));
+            }
+        }
         let players_started = crate::performance::Measure::start();
         self.now += 50;
         self.admissions.retain(|_, a| a.expires > self.now);

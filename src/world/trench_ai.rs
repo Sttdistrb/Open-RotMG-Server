@@ -1138,7 +1138,9 @@ impl World {
             if total == 0 && !on_vent {
                 if now.is_multiple_of(300) {
                     let hp_before = p.character.hp;
-                    p.character.hp = (p.character.hp - 20).max(0);
+                    if std::env::var_os("OPENROTMG_VIDEO_GOD").is_none() {
+                        p.character.hp = (p.character.hp - 20).max(0);
+                    }
                     p.audit_hp(*id, &self.name, now, "suffocation", hp_before);
                     if p.character.hp == 0 {
                         p.death_pending = true;
